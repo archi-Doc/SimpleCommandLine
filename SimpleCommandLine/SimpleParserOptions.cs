@@ -82,7 +82,11 @@ public record SimpleParserOptions
     /// <remarks>Use a delimiter without whitespace. It takes precedence over commas, pipes, and braces when it matches.</remarks>
     public string ArgumentDelimiter
     {
-        get => this.argumentDelimiter;
+        get
+        {
+            return this.argumentDelimiter;
+        }
+
         init
         {
             this.argumentDelimiter = value ?? string.Empty;

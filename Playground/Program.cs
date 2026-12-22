@@ -97,10 +97,10 @@ public partial record TestClass : IStringConvertible<TestClass>
     [Key(0)]
     public string Name { get; set; } = string.Empty;
 
-    public static bool TryParse(ReadOnlySpan<char> source, out TestClass? @object, out int read, IConversionOptions? conversionOptions)
+    public static bool TryParse(ReadOnlySpan<char> source, out TestClass? @object, out int charsRead, IConversionOptions? conversionOptions)
     {
         @object = new(source.ToString());
-        read = source.Length;
+        charsRead = source.Length;
         return true;
     }
 
@@ -109,16 +109,16 @@ public partial record TestClass : IStringConvertible<TestClass>
         return this.Name.Length;
     }
 
-    bool IStringConvertible<TestClass>.TryFormat(Span<char> destination, out int written, IConversionOptions? conversionOptions)
+    bool IStringConvertible<TestClass>.TryFormat(Span<char> destination, out int charsWritten, IConversionOptions? conversionOptions)
     {
         var span = this.Name.AsSpan();
         if (!span.TryCopyTo(destination))
         {
-            written = 0;
+            charsWritten = 0;
             return false;
         }
 
-        written = span.Length;
+        charsWritten = span.Length;
         return true;
     }
 }
@@ -245,7 +245,7 @@ public class Program
             }
         });
 
-        using var container = new Container(rules => rules.WithMicrosoftDependencyInjectionRules());
+        using var container = new Container(rules => DryIocAdapter.WithMicrosoftDependencyInjectionRules(rules));
         builder.SetServiceProviderFactory(services => container.WithDependencyInjectionAdapter(services));
         var unit = builder.Build();
 

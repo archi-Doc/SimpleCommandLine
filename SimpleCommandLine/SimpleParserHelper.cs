@@ -222,9 +222,9 @@ public static class SimpleParserHelper
     /// <returns>The arguments, or <see cref="string.Empty"/> if there is none.</returns>
     public static string GetCommandLineArguments()
     {
-        return commandlineArguments is not null ?
-            commandlineArguments :
-            (commandlineArguments = ExtractArguments(Environment.CommandLine));
+        return commandlineArguments is not null
+            ? commandlineArguments
+            : (commandlineArguments = ExtractArguments(Environment.CommandLine));
     }
 
     /// <summary>
@@ -275,9 +275,9 @@ public static class SimpleParserHelper
         }
 
         char[]? rented = null;
-        var destination = span.Length <= InitialStackSize ?
-            stackalloc char[InitialStackSize] :
-            (rented = ArrayPool<char>.Shared.Rent(span.Length)).AsSpan();
+        var destination = span.Length <= InitialStackSize
+            ? stackalloc char[InitialStackSize]
+            : (rented = ArrayPool<char>.Shared.Rent(span.Length)).AsSpan();
 
         var count = 0;
         while (!span.IsEmpty)
@@ -681,9 +681,9 @@ Exit:
             {
                 var rangeStart = rangeSpan[i * 2];
                 var rangeLength = rangeSpan[(i * 2) + 1];
-                result[i] = rangeLength == SeparatorMark ?
-                    SimpleParser.CommandSeparatorString :
-                    commandLine.Slice(rangeStart, rangeLength).ToString();
+                result[i] = rangeLength == SeparatorMark
+                    ? SimpleParser.CommandSeparatorString
+                    : commandLine.Slice(rangeStart, rangeLength).ToString();
             }
 
             return result;

@@ -83,29 +83,6 @@ public class SimpleParser : ISimpleParser
 
     private static readonly TinyhandSerializerOptions SerializerOptions = TinyhandSerializerOptions.ConvertToStrictString;
 
-    private sealed class HollowParser : ISimpleParser
-    {
-        public HollowParser(SimpleParserOptions parserOptions, Func<Type, PreservedType> resolveType)
-        {
-            this.ParserOptions = parserOptions;
-            this.resolveType = resolveType;
-        }
-
-        public SimpleParserOptions ParserOptions { get; }
-
-        public PreservedType ResolveType(Type type) => this.resolveType(type);
-
-        public void AddErrorMessage(string message)
-        {
-        }
-
-        public void AddOptionSetUsage(OptionSet optionSet)
-        {
-        }
-
-        private readonly Func<Type, PreservedType> resolveType;
-    }
-
     /// <summary>
     /// Parses the arguments into an options class, without registering any command.<br/>
     /// Each array element is one argument; spaces, empty values and literal quotes are preserved.
@@ -135,30 +112,6 @@ public class SimpleParser : ISimpleParser
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public static bool TryParseOptions<TOptions>(string commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate = default)
         => TryParseOptionsCore(commandLine, out options, instanceToUpdate, PreservedType.FromReflection);
-
-    internal static bool TryParseOptionsCore<TOptions>(string commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate, Func<Type, PreservedType> resolveType)
-        => TryParseOptionsCore(SimpleParserHelper.SplitParserArguments(commandLine, SimpleParserOptions.Standard), out options, instanceToUpdate, resolveType, true);
-
-    internal static bool TryParseOptionsCore<TOptions>(string[] args, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate, Func<Type, PreservedType> resolveType, bool processArguments)
-    {
-        var parser = new HollowParser(SimpleParserOptions.Standard, resolveType);
-
-        var optionSet = new OptionSet(parser, typeof(TOptions), null);
-        if (instanceToUpdate != null)
-        {
-            optionSet.instance = instanceToUpdate;
-        }
-
-        optionSet.ParseCore(args, 0, true, processArguments);
-        if (optionSet.FatalError)
-        {
-            options = default;
-            return false;
-        }
-
-        options = (TOptions)optionSet.Instance!;
-        return options != null;
-    }
 
     /// <summary>
     /// Holds a registered command's metadata, options, and cached execution instance.
@@ -282,9 +235,9 @@ public class SimpleParser : ISimpleParser
                 if (this.commandInstance is null)
                 {
                     this.commandInstance = this.Parser.ParserOptions.ServiceProvider?.GetService(this.CommandType);
-                    this.commandInstance ??= this.constructorInvoker is not null ?
-                        this.constructorInvoker.Invoke() :
-                        throw new InvalidOperationException($"Command type '{this.CommandType}' was not resolved by the service provider and has no parameterless constructor.");
+                    this.commandInstance ??= this.constructorInvoker is not null
+                        ? this.constructorInvoker.Invoke()
+                        : throw new InvalidOperationException($"Command type '{this.CommandType}' was not resolved by the service provider and has no parameterless constructor.");
                 }
 
                 return this.commandInstance;
@@ -946,9 +899,9 @@ public class SimpleParser : ISimpleParser
             this.ArgumentProcessing = attribute.ArgumentProcessing;
 
             var typeName = underlyingType == this.declaredType ? underlyingType.Name : underlyingType.Name + "?";
-            this.OptionText = this.NestedOptionSet is null ?
-                $"-{this.LongName}{(this.ShortName is null ? string.Empty : ", -" + this.ShortName)} <{typeName}>" :
-                $"-{this.LongName}{(this.ShortName is null ? string.Empty : ", -" + this.ShortName)} {{{typeName}}}";
+            this.OptionText = this.NestedOptionSet is null
+                ? $"-{this.LongName}{(this.ShortName is null ? string.Empty : ", -" + this.ShortName)} <{typeName}>"
+                : $"-{this.LongName}{(this.ShortName is null ? string.Empty : ", -" + this.ShortName)} {{{typeName}}}";
         }
 
         /// <summary>
@@ -1171,6 +1124,29 @@ public class SimpleParser : ISimpleParser
         private readonly Func<ReadOnlySpan<char>, object?>? converter;
         private readonly MethodInvoker? setInvoker;
         private readonly MethodInvoker? getInvoker;
+    }
+
+    private sealed class HollowParser : ISimpleParser
+    {
+        public HollowParser(SimpleParserOptions parserOptions, Func<Type, PreservedType> resolveType)
+        {
+            this.ParserOptions = parserOptions;
+            this.resolveType = resolveType;
+        }
+
+        public SimpleParserOptions ParserOptions { get; }
+
+        public PreservedType ResolveType(Type type) => this.resolveType(type);
+
+        public void AddErrorMessage(string message)
+        {
+        }
+
+        public void AddOptionSetUsage(OptionSet optionSet)
+        {
+        }
+
+        private readonly Func<Type, PreservedType> resolveType;
     }
 
     /// <summary>
@@ -1707,6 +1683,30 @@ public class SimpleParser : ISimpleParser
 
     private List<OptionSet> OptionSetUsage { get; }
 
+    internal static bool TryParseOptionsCore<TOptions>(string commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate, Func<Type, PreservedType> resolveType)
+        => TryParseOptionsCore(SimpleParserHelper.SplitParserArguments(commandLine, SimpleParserOptions.Standard), out options, instanceToUpdate, resolveType, true);
+
+    internal static bool TryParseOptionsCore<TOptions>(string[] args, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate, Func<Type, PreservedType> resolveType, bool processArguments)
+    {
+        var parser = new HollowParser(SimpleParserOptions.Standard, resolveType);
+
+        var optionSet = new OptionSet(parser, typeof(TOptions), null);
+        if (instanceToUpdate != null)
+        {
+            optionSet.instance = instanceToUpdate;
+        }
+
+        optionSet.ParseCore(args, 0, true, processArguments);
+        if (optionSet.FatalError)
+        {
+            options = default;
+            return false;
+        }
+
+        options = (TOptions)optionSet.Instance!;
+        return options != null;
+    }
+
     /// <summary>
     /// Determines whether the argument matches the specified name, ignoring case and leading '-'.
     /// </summary>
@@ -1814,9 +1814,9 @@ public class SimpleParser : ISimpleParser
         if (OptionEquals(arguments[0], HelpName) ||
             (this.ParserOptions.GenerateAliases && OptionEquals(arguments[0], HelpAlias)))
         {// Help
-            this.HelpCommandName = arguments.Length >= 2 && !arguments[1].IsOptionName() && this.NameToCommand.TryGetValue(arguments[1], out var command) ?
-                command.CommandName : // help command
-                string.Empty;
+            this.HelpCommandName = arguments.Length >= 2 && !arguments[1].IsOptionName() && this.NameToCommand.TryGetValue(arguments[1], out var command)
+                ? command.CommandName // help command
+                : string.Empty;
             return true;
         }
         else if (OptionEquals(arguments[0], VersionName))
