@@ -12,7 +12,8 @@ internal sealed class SimpleCommandConfiguration : IUnitCustomContext
     {
     }
 
-    public SimpleParserBuilder Builder => !this.processed ? this.builder
+    public SimpleParserBuilder Builder => !this.processed
+        ? this.builder
         : throw new InvalidOperationException("SimpleCommandLine registration is complete. Register commands and options during UnitBuilder.Configure, before the service provider is built.");
 
     public void Configure(IUnitConfigurationContext context)
