@@ -32,7 +32,7 @@ Upgrading from 0.46.0 or earlier? Public API names changed; see [SimpleCommandLi
 
 ## Requirements and Installation
 
-Targets **.NET 10**. Install the package in a .NET 10 or later application:
+Targets **.NET 11**. Install the package in a .NET 11 or later application:
 
 ```shell
 dotnet add package SimpleCommandLine
@@ -99,8 +99,8 @@ A command class has `[SimpleCommand(...)]` and implements either:
 
 | `SimpleCommandAttribute` member | Meaning |
 | --- | --- |
-| `CommandName` | Case-insensitive name, trimmed of surrounding whitespace. An empty name is a default candidate. |
-| `Alias` | An explicit case-insensitive alias; empty by default. |
+| `CommandName` | Case-insensitive name, trimmed of surrounding whitespace. An empty name is a default candidate; an empty argument is a value and does not select it. |
+| `Alias` | An explicit case-insensitive alias, trimmed of surrounding whitespace; empty by default. |
 | `IsDefault` | Marks a default candidate; false by default. |
 | `Description` | Text shown in help. |
 | `IsCommandGroup` | Marks a command group, such as `SimpleCommandGroup<TSelf>`. Accepts unknown options even with `RejectUnknownOptionNames` and leaves command-specific help for the child parser. |
@@ -125,7 +125,7 @@ Registered commands and aliases are resolved before built-in help/version names.
 
 ## Options
 
-Options classes normally have public parameterless constructors. Annotated instance fields and properties are discovered, including inherited and non-public members. Setters may be non-public; getter-only auto-properties use their backing fields. Getter-only computed properties and indexers are rejected. Virtual overrides replace their base option metadata while retaining its position in required-option ordering.
+Options types are classes or structures, normally with public parameterless constructors; the implicit constructor of a structure is sufficient. Annotated instance fields and properties are discovered, including inherited and non-public members. Setters may be non-public; getter-only auto-properties use their backing fields. Getter-only computed properties and indexers are rejected. Virtual overrides replace their base option metadata while retaining its position in required-option ordering.
 
 | `SimpleOptionAttribute` member | Meaning |
 | --- | --- |
@@ -165,7 +165,7 @@ With `ReadCommandFromEnvironment` enabled, the `Command` environment variable se
 | `char` | The first character of a nonempty value. |
 | Enum | Case-insensitive member names or numeric values. |
 | Nullable value types | Nullable forms of the supported numeric, boolean, character, and enum types. |
-| Options class | A nested expression, usually enclosed in braces. |
+| Options class or structure | A nested expression, usually enclosed in braces. Nullable structures are supported. |
 
 Numeric enum values need not name a declared member. Conversion failures make ordinary `Parse()` return false. Unsupported types are treated as nested options types, not converted using general-purpose type converters.
 
@@ -199,7 +199,7 @@ public class EndpointOptions
 }
 ```
 
-Each explicit nested occurrence creates a fresh value instead of merging into the previous instance. Unspecified nested members retain their existing instance, or are initialized when possible. Nested types are described once each in help. Circular type dependencies are rejected.
+Each explicit nested occurrence creates a fresh value instead of merging into the previous instance. Unspecified nested members at every level retain their existing instance, or are initialized when possible. Nested types are described once each in help. Circular type dependencies are rejected.
 
 For types registered with Tinyhand, nested values first use Tinyhand string parsing or deserialization, then fall back to option parsing if no object is returned. Tinyhand reconstruction can also create registered nested types without public parameterless constructors. These types still need `AddOptionsType<TOptions>()` for trimming and NativeAOT; root command options retain the `new()` constraint of `ISimpleCommand<TOptions>`.
 
@@ -316,7 +316,7 @@ if (builder.TryParseOptions<GreetOptions>(new[] { "-name", "Ada Lovelace" }, out
 
 This API is intentionally permissive: unknown names and invalid optional values are ignored. Missing required values or instance-creation failure return false. Invalid type metadata or missing nested registration may throw. Use a command parser's `Parse()` when all conversion errors must fail.
 
-Pass an existing instance as the third argument to update it. Unspecified members are retained, but required values must be supplied on every call. Updates are not transactional: the instance may already be partly changed when parsing returns false.
+Pass an existing instance as the third argument to update it. Unspecified members are retained, but required values must be supplied on every call. Updates are not transactional: the instance may already be partly changed when parsing returns false. A structure is copied, so only the returned value is updated; its default value is the same as omitting the argument.
 
 ## NativeAOT and Trimming
 
@@ -471,7 +471,9 @@ The constructor taking a standalone `SimpleParserBuilder` remains available. The
 
 Build once and reuse the parser sequentially. Prefer `Parse(string[])` when arguments are already split: it keeps value strings unchanged and avoids tokenizing raw text. It joins the array only if `OriginalCommandLine` diagnostics are requested, then releases its reference to that array. Each command parse creates fresh options, and returned remaining-argument arrays stay independent of later parses.
 
-Raw parsing stops tokenization at the first command separator and does not retain its temporary token array for diagnostics. `SplitCommandLines()` constructs the final command strings directly from token ranges without allocating individual token strings. Quoted numeric and enum values that only need unwrapping are converted from spans without allocating an unquoted string. Tokenization uses stack buffers, renting larger buffers for long inputs or deep nesting. Remaining-argument scratch capacity is reused and its string references are cleared after normal completion. Primitive values other than booleans still require boxing for reflection-based member assignment.
+Raw parsing stops tokenization at the first command separator. Tokens are kept as ranges of the input, so a string is created only for a string option or a remaining argument. Numeric, boolean, and enum values are converted from spans, including quoted values that only need unwrapping. `SplitCommandLines()` constructs the final command strings directly from token ranges. Ranges use stack buffers, renting larger buffers for long inputs. Remaining arguments are recorded as indexes in a reused buffer that holds no references to the input. Primitive values other than booleans still require boxing for reflection-based member assignment.
+
+Reflection metadata of commands and options types is cached by type and shared by all parsers, without keeping collectible types alive. `TryParseOptions` reuses its internal state for consecutive calls with the same options type, so a repeated call allocates little more than the returned options. The library itself registers nothing at application startup.
 
 Run the dependency-free measurement harness in Release mode:
 
@@ -492,7 +494,7 @@ dotnet test --project xUnitTest/xUnitTest.csproj -c Release --coverage --coverag
 
 Coverage includes `SimpleCommandLine.dll` and its generated code, excluding other assemblies. CI uploads the Cobertura report as `code-coverage`. The unit suite covers raw and array parsing, conversions, required/environment/nested options, output, registration, and Arc.Unit integration. It also runs the shared NativeAOT scenarios on the managed runtime; native publishing is checked separately.
 
-The 2026-10-06 review passed 242 tests, with 99.61% line coverage (1,265/1,270) and 97.10% branch coverage (938/966). The five uncovered lines are console/entry-assembly fallback paths and a no-op help callback. Windows x64 NativeAOT passed all 115 smoke checks.
+The 2026-12-24 review passed 317 tests, with 99.57% line coverage (1,171/1,176) and 99.13% branch coverage (910/918). The five uncovered lines are console/entry-assembly fallback paths and a no-op help callback. Windows x64 NativeAOT passed all 122 smoke checks.
 
 NativeAOT smoke tests treat compiler and trimming warnings as errors and run in CI on Windows x64 and Linux x64:
 

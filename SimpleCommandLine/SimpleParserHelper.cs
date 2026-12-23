@@ -19,8 +19,6 @@ public static class SimpleParserHelper
     #region FieldAndProperty
 
     private const int InitialStackSize = 32;
-    private const int NestingStackSize = 16;
-    private const int DefaultArgumentCapacity = 16;
     private const int SeparatorMark = -1; // Marks a range as the separator string.
 
     private static readonly IFormatProvider DefaultFormatProvider = CultureInfo.InvariantCulture;
@@ -129,32 +127,22 @@ public static class SimpleParserHelper
             return span.Slice(3, span.Length - 6);
         }
 
-        if (span[0] == SimpleParser.Quote && span[^1] == SimpleParser.Quote)
-        {// "A B"
-            for (var i = 1; i < span.Length - 1; i++)
-            {// Check escaped quote
-                if (span[i] == SimpleParser.Quote && span[i - 1] != '\\')
-                {
-                    return span;
-                }
-            }
-
-            return span.Slice(1, span.Length - 2).Trim(); // Removes spaces again to avoid misdetection as indentation.
-        }
-        else if (span[0] == SimpleParser.SingleQuote && span[^1] == SimpleParser.SingleQuote)
-        {// 'A B'
-            for (var i = 1; i < span.Length - 1; i++)
-            {// Check escaped quote
-                if (span[i] == SimpleParser.SingleQuote && span[i - 1] != '\\')
-                {
-                    return span;
-                }
-            }
-
-            return span.Slice(1, span.Length - 2).Trim(); // Removes spaces again to avoid misdetection as indentation.
+        var quote = span[0];
+        if (quote is not (SimpleParser.Quote or SimpleParser.SingleQuote) || span[^1] != quote)
+        {
+            return span;
         }
 
-        return span;
+        // "A B", 'A B'
+        for (var i = 1; i < span.Length - 1; i++)
+        {// Check escaped quote
+            if (span[i] == quote && span[i - 1] != '\\')
+            {
+                return span;
+            }
+        }
+
+        return span.Slice(1, span.Length - 2).Trim(); // Removes spaces again to avoid misdetection as indentation.
     }
 
     /// <summary>
@@ -469,7 +457,7 @@ public static class SimpleParserHelper
             return [];
         }
 
-        var ranges = new RangeList(stackalloc int[DefaultArgumentCapacity * 2]);
+        var ranges = new RangeList(stackalloc int[RangeList.InitialLength]);
         try
         {
             SplitArgumentRanges(commandLine, delimiter.IsEmpty ? SimpleParser.DefaultArgumentDelimiter : delimiter, false, ref ranges);
@@ -519,8 +507,7 @@ public static class SimpleParserHelper
     public static string ProcessArgument(string argument, SimpleParserOptions parserOptions, ArgumentProcessing argumentProcessing)
     {
         var span = ProcessArgument(argument.AsSpan(), parserOptions, argumentProcessing, out var normalized);
-        // If the value has changed, create a new string; otherwise, return the original string.
-        return normalized ?? (span.Length == argument.Length ? argument : span.ToString());
+        return GetString(span, argument, normalized);
     }
 
     /// <summary>
@@ -530,160 +517,24 @@ public static class SimpleParserHelper
     /// <param name="delimiter">The argument delimiter (<see cref="SimpleParser.DefaultArgumentDelimiter"/> if empty).</param>
     /// <returns>Raw tokens with quotes and braces retained; an unenclosed <c>|</c> is a separate token.</returns>
     public static string[] SplitArguments(this ReadOnlySpan<char> commandLine, ReadOnlySpan<char> delimiter = default)
-        => SplitArgumentsCore(commandLine, delimiter.IsEmpty ? SimpleParser.DefaultArgumentDelimiter : delimiter);
-
-    internal static ReadOnlySpan<char> ProcessArgument(ReadOnlySpan<char> argument, SimpleParserOptions parserOptions, ArgumentProcessing argumentProcessing, out string? normalized)
     {
-        normalized = null;
-        var span = argument;
-
-        // Unwrap ', ", """
-        if (span.Length >= parserOptions.TwoDelimitersLength && span.StartsWith(parserOptions.ArgumentDelimiter) && span.EndsWith(parserOptions.ArgumentDelimiter))
-        {
-            var length = parserOptions.ArgumentDelimiter.Length;
-            span = span.Slice(length, span.Length - length - length);
-        }
-        else if (span.Length >= 2 && span[0] == SimpleParser.Quote && span[^1] == SimpleParser.Quote)
-        {
-            span = span.Slice(1, span.Length - 2);
-        }
-        else if (span.Length >= 2 && span[0] == SimpleParser.SingleQuote && span[^1] == SimpleParser.SingleQuote)
-        {
-            span = span.Slice(1, span.Length - 2);
-        }
-
-        if (argumentProcessing == ArgumentProcessing.RemoveNewlines)
-        {
-            var subtraction = 0;
-            for (var i = 0; i < span.Length; i++)
-            {
-                if (span[i] == '\r' || span[i] == '\n')
-                {
-                    subtraction++;
-                }
-                else if (span[i] == '\\' && i + 1 < span.Length &&
-                    (span[i + 1] == '\'' || span[i + 1] == '\"'))
-                {// Unescape \' \"
-                    i++;
-                    subtraction++;
-                }
-            }
-
-            if (subtraction == 0)
-            {
-                goto Exit;
-            }
-
-            var resultLength = span.Length - subtraction;
-            return normalized = string.Create(resultLength, span, static (dest, src) =>
-            {
-                var position = 0;
-                for (var i = 0; i < src.Length; i++)
-                {
-                    if (src[i] == '\r' || src[i] == '\n')
-                    {
-                    }
-                    else if (src[i] == '\\' && i + 1 < src.Length &&
-                    (src[i + 1] == '\'' || src[i + 1] == '\"'))
-                    {// Unescape \' \"
-                        dest[position++] = src[i + 1];
-                        i++;
-                    }
-                    else
-                    {
-                        dest[position++] = src[i];
-                    }
-                }
-            });
-        }
-        else if (argumentProcessing == ArgumentProcessing.ReplaceNewlinesWithSpace)
-        {
-            var subtraction = 0;
-            var replacement = false;
-            for (var i = 0; i < span.Length; i++)
-            {
-                if (span[i] == '\r')
-                {// Remove \r
-                    subtraction++;
-                }
-                else if (span[i] == '\n')
-                {// \n -> Space (the length does not change)
-                    replacement = true;
-                }
-                else if (span[i] == '\\' && i + 1 < span.Length &&
-                    (span[i + 1] == '\'' || span[i + 1] == '\"'))
-                {// Unescape \' \"
-                    i++;
-                    subtraction++;
-                }
-            }
-
-            if (subtraction == 0 && !replacement)
-            {
-                goto Exit;
-            }
-
-            var resultLength = span.Length - subtraction;
-            return normalized = string.Create(resultLength, span, static (dest, src) =>
-            {
-                var position = 0;
-                for (var i = 0; i < src.Length; i++)
-                {
-                    if (src[i] == '\r')
-                    {// Remove \r
-                    }
-                    else if (src[i] == '\n')
-                    {// \n -> Space
-                        dest[position++] = ' ';
-                    }
-                    else if (src[i] == '\\' && i + 1 < src.Length &&
-                    (src[i + 1] == '\'' || src[i + 1] == '\"'))
-                    {// Unescape \' \"
-                        dest[position++] = src[i + 1];
-                        i++;
-                    }
-                    else
-                    {
-                        dest[position++] = src[i];
-                    }
-                }
-            });
-        }
-
-Exit:
-        return span;
-    }
-
-    internal static string[] SplitParserArguments(ReadOnlySpan<char> commandLine, SimpleParserOptions parserOptions)
-        => SplitArgumentsCore(commandLine, parserOptions.ArgumentDelimiter, true);
-
-    private static string[] SplitArgumentsCore(ReadOnlySpan<char> commandLine, ReadOnlySpan<char> delimiter, bool firstCommandOnly = false)
-    {
-        if (commandLine.IsEmpty)
-        {
-            return [];
-        }
-
-        var ranges = new RangeList(stackalloc int[DefaultArgumentCapacity * 2]);
+        var ranges = new RangeList(stackalloc int[RangeList.InitialLength]);
         try
         {
-            SplitArgumentRanges(commandLine, delimiter, firstCommandOnly, ref ranges);
-
-            // Materialize the arguments (the exact size is known, so no intermediate list is needed).
+            SplitArgumentRanges(commandLine, delimiter.IsEmpty ? SimpleParser.DefaultArgumentDelimiter : delimiter, false, ref ranges);
             if (ranges.Count == 0)
             {
                 return [];
             }
 
+            // Materialize the arguments (the exact size is known, so no intermediate list is needed).
             var result = new string[ranges.Count];
-            var rangeSpan = ranges.AsSpan(0, result.Length);
             for (var i = 0; i < result.Length; i++)
             {
-                var rangeStart = rangeSpan[i * 2];
-                var rangeLength = rangeSpan[(i * 2) + 1];
-                result[i] = rangeLength == SeparatorMark
+                var (start, length) = ranges.Get(i);
+                result[i] = length == SeparatorMark
                     ? SimpleParser.CommandSeparatorString
-                    : commandLine.Slice(rangeStart, rangeLength).ToString();
+                    : commandLine.Slice(start, length).ToString();
             }
 
             return result;
@@ -694,179 +545,174 @@ Exit:
         }
     }
 
+    /// <summary>
+    /// Gets the raw tokens up to the first command separator. The text after the separator is not examined.
+    /// </summary>
+    /// <param name="commandLine">The command line.</param>
+    /// <param name="parserOptions">The parser options which provide the argument delimiter.</param>
+    /// <param name="ranges">The list to which the range of each token is added.</param>
+    internal static void SplitFirstCommand(ReadOnlySpan<char> commandLine, SimpleParserOptions parserOptions, ref RangeList ranges)
+        => SplitArgumentRanges(commandLine, parserOptions.ArgumentDelimiter, true, ref ranges);
+
+    /// <summary>
+    /// Removes enclosing quotes or the configured delimiter, then processes newlines and escapes as requested.
+    /// </summary>
+    /// <param name="argument">The argument.</param>
+    /// <param name="parserOptions">The parser options which provide the argument delimiter.</param>
+    /// <param name="argumentProcessing">Specifies how newlines and escaped quotes are handled.</param>
+    /// <param name="normalized">The created string if newlines or escapes were processed; otherwise, <see langword="null"/>.</param>
+    /// <returns>The normalized argument, which is a part of <paramref name="argument"/> unless <paramref name="normalized"/> is created.</returns>
+    internal static ReadOnlySpan<char> ProcessArgument(ReadOnlySpan<char> argument, SimpleParserOptions parserOptions, ArgumentProcessing argumentProcessing, out string? normalized)
+    {
+        normalized = null;
+        var span = argument;
+
+        // Unwrap ', ", """
+        if (span.Length >= parserOptions.TwoDelimitersLength && span.StartsWith(parserOptions.ArgumentDelimiter) && span.EndsWith(parserOptions.ArgumentDelimiter))
+        {
+            var delimiterLength = parserOptions.ArgumentDelimiter.Length;
+            span = span.Slice(delimiterLength, span.Length - delimiterLength - delimiterLength);
+        }
+        else if (span.Length >= 2 && span[0] is SimpleParser.Quote or SimpleParser.SingleQuote && span[^1] == span[0])
+        {
+            span = span.Slice(1, span.Length - 2);
+        }
+
+        if (argumentProcessing is not (ArgumentProcessing.ReplaceNewlinesWithSpace or ArgumentProcessing.RemoveNewlines) ||
+            span.IndexOfAny('\r', '\n', '\\') < 0)
+        {// Nothing to process
+            return span;
+        }
+
+        var replaceNewlines = argumentProcessing == ArgumentProcessing.ReplaceNewlinesWithSpace;
+        var length = CopyNormalized(span, default, replaceNewlines);
+        if (length == span.Length && !(replaceNewlines && span.Contains('\n')))
+        {// A backslash which does not escape a quote
+            return span;
+        }
+
+        return normalized = replaceNewlines
+            ? string.Create(length, span, static (destination, source) => CopyNormalized(source, destination, true))
+            : string.Create(length, span, static (destination, source) => CopyNormalized(source, destination, false));
+    }
+
+    /// <summary>
+    /// Gets the string of an argument, reusing an existing instance if possible.
+    /// </summary>
+    /// <param name="argument">The argument returned by <see cref="ProcessArgument(ReadOnlySpan{char}, SimpleParserOptions, ArgumentProcessing, out string?)"/>.</param>
+    /// <param name="source">The string which contains the original argument, or <see langword="null"/> if there is none.</param>
+    /// <param name="normalized">The normalized string, or <see langword="null"/> if it was not created.</param>
+    /// <returns>The string of the argument.</returns>
+    internal static string GetString(ReadOnlySpan<char> argument, string? source, string? normalized)
+        => normalized ?? (source is not null && source.Length == argument.Length ? source : argument.ToString());
+
+    /// <summary>
+    /// Removes or replaces newlines and unescapes quotes.
+    /// </summary>
+    /// <param name="source">The text to process.</param>
+    /// <param name="destination">The destination, or empty to calculate the length only.</param>
+    /// <param name="replaceNewlines"><see langword="true"/> to replace <c>\n</c> with a space; <see langword="false"/> to remove it.</param>
+    /// <returns>The length of the processed text.</returns>
+    private static int CopyNormalized(ReadOnlySpan<char> source, Span<char> destination, bool replaceNewlines)
+    {
+        var length = 0;
+        for (var i = 0; i < source.Length; i++)
+        {
+            var c = source[i];
+            if (c == '\r' || (c == '\n' && !replaceNewlines))
+            {// Remove \r, \n
+                continue;
+            }
+            else if (c == '\n')
+            {// \n -> Space
+                c = ' ';
+            }
+            else if (c == '\\' && i + 1 < source.Length && source[i + 1] is SimpleParser.Quote or SimpleParser.SingleQuote)
+            {// Unescape \' \"
+                c = source[++i];
+            }
+
+            if (!destination.IsEmpty)
+            {
+                destination[length] = c;
+            }
+
+            length++;
+        }
+
+        return length;
+    }
+
     private static void SplitArgumentRanges(ReadOnlySpan<char> commandLine, ReadOnlySpan<char> delimiter, bool firstCommandOnly, ref RangeList ranges)
     {
-        // Keep range fields local in the hot loop, then return buffer ownership in finally.
-        var argumentRanges = ranges;
-        var start = 0;
+        var delimiterStart = delimiter.IsEmpty ? -1 : delimiter[0]; // -1 matches no character.
+        var start = 0; // The start of the current token (a token without enclosure contains no whitespace).
         var position = 0;
-        var nextPosition = 0;
-        var enclosed = new CharStack(stackalloc char[NestingStackSize]);
-
-        try
+        while (position < commandLine.Length)
         {
-            while (position < commandLine.Length)
+            var currentChar = commandLine[position];
+            int end;
+            if (currentChar == delimiterStart && commandLine.Slice(position).StartsWith(delimiter))
+            {// Delimiter takes precedence over commas, pipes, and braces.
+                end = FindDelimiterEnd(commandLine, position + delimiter.Length, delimiter);
+            }
+            else
             {
-                var currentChar = commandLine[position];
-                var lastChar = position > 0 ? commandLine[position - 1] : (char)0;
-                var separator = false;
-                if (enclosed.Count == 0)
+                switch (currentChar)
                 {
-                    if (!delimiter.IsEmpty && currentChar == delimiter[0] && commandLine.Slice(position).StartsWith(delimiter))
-                    {// Delimiter takes precedence over commas, pipes, and braces.
-                        enclosed.Push(SimpleParser.DelimiterChar);
-                        nextPosition = position + delimiter.Length;
-                        goto AddString;
-                    }
-                    else if (char.IsWhiteSpace(currentChar))
-                    {// A B
-                        nextPosition = position + 1;
-                        goto AddString;
-                    }
-                    else if (currentChar == SimpleParser.CommandSeparator ||
-                        currentChar == SimpleParser.ArgumentSeparator)
-                    {// A|B
-                        separator = true;
-                        nextPosition = position;
-                        goto AddString;
-                    }
-                    else if (currentChar == SimpleParser.OpenBrace ||
-                        (currentChar == SimpleParser.Quote && lastChar != '\\') ||
-                        (currentChar == SimpleParser.SingleQuote && lastChar != '\\'))
-                    {// { or " (not \") or ' (not \')
-                        enclosed.Push(currentChar);
-                        nextPosition = position + 1;
-                        goto AddString;
-                    }
-                    else if (currentChar == SimpleParser.CloseBrace)
-                    {// }
-                        nextPosition = position + 1;
-                        goto AddString;
-                    }
-                }
-                else
-                {
-                    var peek = enclosed.Peek();
-
-                    if (!delimiter.IsEmpty && currentChar == delimiter[0] && (peek == SimpleParser.OpenBrace || peek == SimpleParser.DelimiterChar) &&
-                        commandLine.Slice(position).StartsWith(delimiter))
-                    {// """
-                        if (peek == SimpleParser.DelimiterChar)
-                        {// """abc"""
-                            enclosed.Pop();
-                            if (enclosed.Count == 0)
-                            {
-                                nextPosition = position + delimiter.Length;
-                                position = nextPosition;
-                                goto AddString;
-                            }
-                        }
-                        else
-                        {// { """A
-                            enclosed.Push(SimpleParser.DelimiterChar);
-                        }
-
-                        position += delimiter.Length;
-                        continue;
-                    }
-                    else if (currentChar == SimpleParser.Quote && lastChar != '\\')
-                    {// " (not \")
-                        if (peek == SimpleParser.Quote)
-                        {// "-arg {-test "A"} "
-                            enclosed.Pop();
-                            if (enclosed.Count == 0)
-                            {
-                                nextPosition = ++position;
-                                goto AddString;
-                            }
-                        }
-                        else if (peek == SimpleParser.OpenBrace)
-                        {
-                            enclosed.Push(currentChar);
-                        }
-                    }
-                    else if (currentChar == SimpleParser.SingleQuote && lastChar != '\\')
-                    {// ' (not \')
-                        if (peek == SimpleParser.SingleQuote)
-                        {// '-arg {-test "A"} '
-                            enclosed.Pop();
-                            if (enclosed.Count == 0)
-                            {
-                                nextPosition = ++position;
-                                goto AddString;
-                            }
-                        }
-                        else if (peek == SimpleParser.OpenBrace)
-                        {
-                            enclosed.Push(currentChar);
-                        }
-                    }
-                    else if (currentChar == SimpleParser.CloseBrace)
-                    {// }
-                        if (peek == SimpleParser.OpenBrace)
-                        {// {-test "A"}
-                            enclosed.Pop();
-                            if (enclosed.Count == 0)
-                            {
-                                nextPosition = ++position;
-                                goto AddString;
-                            }
-                        }
-                    }
-                    else if (currentChar == SimpleParser.OpenBrace)
-                    {
-                        if (peek == SimpleParser.OpenBrace)
-                        {
-                            enclosed.Push(currentChar);
-                        }
-                    }
-                }
-
-                position++;
-                continue;
-
-AddString:
-                if (start < position)
-                {
-                    AddTrimmed(ref argumentRanges, commandLine, start, position);
-                }
-
-                if (separator && currentChar == SimpleParser.CommandSeparator)
-                {
-                    if (firstCommandOnly)
-                    {
-                        start = position;
+                    case SimpleParser.Quote or SimpleParser.SingleQuote when position == 0 || commandLine[position - 1] != '\\':
+                        // " (not \") or ' (not \')
+                        end = FindQuoteEnd(commandLine, position + 1, currentChar);
                         break;
-                    }
 
-                    argumentRanges.Add(0, SeparatorMark);
-                    position++;
-                    nextPosition++;
-                }
-                else if (separator && currentChar == SimpleParser.ArgumentSeparator)
-                {
-                    position++;
-                    nextPosition++;
-                }
+                    case SimpleParser.OpenBrace:
+                        end = FindBraceEnd(commandLine, position + 1, delimiter);
+                        break;
 
-                start = position;
-                position = nextPosition;
+                    case SimpleParser.CloseBrace:
+                        // An unmatched brace starts a new token.
+                        ranges.AddNotEmpty(start, position);
+                        start = position++;
+                        continue;
+
+                    case SimpleParser.CommandSeparator:
+                        ranges.AddNotEmpty(start, position);
+                        if (firstCommandOnly)
+                        {
+                            return;
+                        }
+
+                        ranges.Add(0, SeparatorMark);
+                        start = ++position;
+                        continue;
+
+                    case SimpleParser.ArgumentSeparator:
+                        ranges.AddNotEmpty(start, position);
+                        start = ++position;
+                        continue;
+
+                    default:
+                        position++;
+                        if (char.IsWhiteSpace(currentChar))
+                        {
+                            ranges.AddNotEmpty(start, position - 1);
+                            start = position;
+                        }
+
+                        continue;
+                }
             }
 
-            if (start < position && position <= commandLine.Length)
-            {
-                AddTrimmed(ref argumentRanges, commandLine, start, position);
-            }
-        }
-        finally
-        {
-            ranges = argumentRanges;
-            enclosed.Dispose();
+            // An enclosed token is separated from the adjacent text even without whitespace.
+            ranges.AddNotEmpty(start, position);
+            AddTrimmed(ref ranges, commandLine, position, end);
+            start = position = end;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        ranges.AddNotEmpty(start, position);
+
         static void AddTrimmed(ref RangeList ranges, ReadOnlySpan<char> commandLine, int start, int end)
-        {
+        {// An unclosed token may end with whitespace.
             while (start < end && char.IsWhiteSpace(commandLine[start]))
             {
                 start++;
@@ -877,11 +723,91 @@ AddString:
                 end--;
             }
 
-            if (start < end)
+            ranges.AddNotEmpty(start, end);
+        }
+    }
+
+    /// <summary>
+    /// Finds the end of the text enclosed in delimiters.
+    /// </summary>
+    /// <param name="commandLine">The command line.</param>
+    /// <param name="position">The position after the opening delimiter.</param>
+    /// <param name="delimiter">The delimiter.</param>
+    /// <returns>The position after the closing delimiter, or the end of the command line if it is not closed.</returns>
+    private static int FindDelimiterEnd(ReadOnlySpan<char> commandLine, int position, ReadOnlySpan<char> delimiter)
+    {
+        var index = commandLine.Slice(position).IndexOf(delimiter);
+        return index < 0 ? commandLine.Length : position + index + delimiter.Length;
+    }
+
+    /// <summary>
+    /// Finds the end of the text enclosed in quotes.
+    /// </summary>
+    /// <param name="commandLine">The command line.</param>
+    /// <param name="position">The position after the opening quote.</param>
+    /// <param name="quote">The quote character.</param>
+    /// <returns>The position after the closing quote, or the end of the command line if it is not closed.</returns>
+    private static int FindQuoteEnd(ReadOnlySpan<char> commandLine, int position, char quote)
+    {
+        while (true)
+        {
+            var index = commandLine.Slice(position).IndexOf(quote);
+            if (index < 0)
             {
-                ranges.Add(start, end - start);
+                return commandLine.Length;
+            }
+
+            position += index + 1;
+            if (commandLine[position - 2] != '\\')
+            {// Not \" or \'
+                return position;
             }
         }
+    }
+
+    /// <summary>
+    /// Finds the end of the text enclosed in braces, which may contain braces, quotes, and delimiters.
+    /// </summary>
+    /// <param name="commandLine">The command line.</param>
+    /// <param name="position">The position after the opening brace.</param>
+    /// <param name="delimiter">The delimiter, or empty if it is disabled.</param>
+    /// <returns>The position after the closing brace, or the end of the command line if it is not closed.</returns>
+    private static int FindBraceEnd(ReadOnlySpan<char> commandLine, int position, ReadOnlySpan<char> delimiter)
+    {
+        var delimiterStart = delimiter.IsEmpty ? -1 : delimiter[0]; // -1 matches no character.
+        var depth = 1;
+        while (position < commandLine.Length)
+        {
+            var currentChar = commandLine[position];
+            if (currentChar == delimiterStart && commandLine.Slice(position).StartsWith(delimiter))
+            {// { """A
+                position = FindDelimiterEnd(commandLine, position + delimiter.Length, delimiter);
+                continue;
+            }
+
+            position++;
+            switch (currentChar)
+            {
+                case SimpleParser.OpenBrace:
+                    depth++;
+                    break;
+
+                case SimpleParser.CloseBrace:
+                    if (--depth == 0)
+                    {
+                        return position;
+                    }
+
+                    break;
+
+                case SimpleParser.Quote or SimpleParser.SingleQuote when commandLine[position - 2] != '\\':
+                    // {-test "A"}
+                    position = FindQuoteEnd(commandLine, position, currentChar);
+                    break;
+            }
+        }
+
+        return position;
     }
 
     private static string JoinArguments(ReadOnlySpan<char> commandLine, ReadOnlySpan<int> ranges)
@@ -914,19 +840,17 @@ AddString:
         });
     }
 
-    private readonly ref struct CommandLineSegment(ReadOnlySpan<char> commandLine, ReadOnlySpan<int> ranges)
-    {
-        public ReadOnlySpan<char> CommandLine { get; } = commandLine;
-
-        public ReadOnlySpan<int> Ranges { get; } = ranges;
-    }
-
     /// <summary>
     /// A list of (start, length) ranges backed by a stack-allocated buffer.<br/>
     /// It rents a buffer when the number of arguments exceeds the initial capacity.
     /// </summary>
-    private ref struct RangeList
+    internal ref struct RangeList
     {
+        /// <summary>
+        /// The length of the initial buffer (16 ranges).
+        /// </summary>
+        public const int InitialLength = 32;
+
         public RangeList(Span<int> initialBuffer)
         {
             this.buffer = initialBuffer;
@@ -939,7 +863,17 @@ AddString:
 
         public readonly (int Start, int Length) Get(int index) => (this.buffer[index << 1], this.buffer[(index << 1) + 1]);
 
+        public readonly ReadOnlySpan<int> AsSpan() => this.buffer.Slice(0, this.count);
+
         public readonly ReadOnlySpan<int> AsSpan(int start, int count) => this.buffer.Slice(start * 2, count * 2);
+
+        public void AddNotEmpty(int start, int end)
+        {
+            if (start < end)
+            {
+                this.Add(start, end - start);
+            }
+        }
 
         public void Add(int start, int length)
         {
@@ -974,52 +908,10 @@ AddString:
         private int count;
     }
 
-    /// <summary>
-    /// A stack of characters backed by a stack-allocated buffer.<br/>
-    /// It rents a buffer when nesting exceeds the initial capacity.
-    /// </summary>
-    private ref struct CharStack
+    private readonly ref struct CommandLineSegment(ReadOnlySpan<char> commandLine, ReadOnlySpan<int> ranges)
     {
-        public CharStack(Span<char> initialBuffer)
-        {
-            this.buffer = initialBuffer;
-        }
+        public ReadOnlySpan<char> CommandLine { get; } = commandLine;
 
-        public readonly int Count => this.count;
-
-        public readonly char Peek() => this.buffer[this.count - 1];
-
-        public void Push(char c)
-        {
-            if (this.count == this.buffer.Length)
-            {
-                this.Grow();
-            }
-
-            this.buffer[this.count++] = c;
-        }
-
-        public void Pop() => this.count--;
-
-        public readonly void Dispose()
-        {
-            if (this.rented is not null)
-            {
-                ArrayPool<char>.Shared.Return(this.rented);
-            }
-        }
-
-        private void Grow()
-        {
-            var array = ArrayPool<char>.Shared.Rent(this.buffer.Length * 2);
-            this.buffer.CopyTo(array);
-            this.Dispose();
-            this.rented = array;
-            this.buffer = array;
-        }
-
-        private Span<char> buffer;
-        private char[]? rented;
-        private int count;
+        public ReadOnlySpan<int> Ranges { get; } = ranges;
     }
 }

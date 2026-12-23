@@ -32,7 +32,6 @@ public sealed class SimpleParserBuilder
         this.AddRegistration(new SimpleCommandRegistration(
             typeof(TCommand),
             null,
-            typeof(ISimpleCommand),
             static (command, options, args, cancellationToken) => ((ISimpleCommand)command).Execute(args, cancellationToken)));
         return this;
     }
@@ -59,7 +58,6 @@ public sealed class SimpleParserBuilder
         this.AddRegistration(new SimpleCommandRegistration(
             typeof(TCommand),
             typeof(TOptions),
-            typeof(ISimpleCommand<>),
             static (command, options, args, cancellationToken) => ((ISimpleCommand<TOptions>)command).Execute((TOptions)options!, args, cancellationToken)));
         return this;
     }
@@ -91,7 +89,7 @@ public sealed class SimpleParserBuilder
     /// <typeparam name="TOptions">The root options type.</typeparam>
     /// <param name="commandLine">The command line.</param>
     /// <param name="options">The parsed options.</param>
-    /// <param name="instanceToUpdate">An existing instance to update, or null to create one.</param>
+    /// <param name="instanceToUpdate">An existing instance to update, or null (default for a structure) to create one.</param>
     /// <returns><see langword="true"/> if an instance is available and required values are supplied; otherwise, <see langword="false"/>.</returns>
     /// <remarks>
     /// Uses <see cref="SimpleParserOptions.Standard"/>. Unknown names and invalid optional values are ignored.
@@ -103,7 +101,7 @@ public sealed class SimpleParserBuilder
         string commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate = default)
     {
         this.AddOptionsType<TOptions>();
-        return SimpleParser.TryParseOptionsCore(commandLine, out options, instanceToUpdate, this.resolveType ??= this.ResolveType);
+        return SimpleParser.TryParseOptionsCore(null, commandLine, out options, instanceToUpdate, this.resolveType ??= this.ResolveType, ref this.optionSet);
     }
 
     /// <summary>
@@ -112,18 +110,20 @@ public sealed class SimpleParserBuilder
     /// <typeparam name="TOptions">The root options type.</typeparam>
     /// <param name="args">The arguments, with one value per array element.</param>
     /// <param name="options">The parsed options.</param>
-    /// <param name="instanceToUpdate">An existing instance to update, or null to create one.</param>
+    /// <param name="instanceToUpdate">An existing instance to update, or null (default for a structure) to create one.</param>
     /// <returns><see langword="true"/> if an instance is available and required values are supplied; otherwise, <see langword="false"/>.</returns>
     /// <remarks>
     /// Uses <see cref="SimpleParserOptions.Standard"/>. Register nested types first. Unknown names and invalid optional values are ignored.
     /// Required values must be supplied on each call; an existing instance may be partially updated on failure.
     /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
     /// <exception cref="InvalidOperationException">The options type is invalid or a nested type is not registered.</exception>
     public bool TryParseOptions<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TOptions>(
         string[] args, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate = default)
     {
+        ArgumentNullException.ThrowIfNull(args);
         this.AddOptionsType<TOptions>();
-        return SimpleParser.TryParseOptionsCore(args, out options, instanceToUpdate, this.resolveType ??= this.ResolveType, false);
+        return SimpleParser.TryParseOptionsCore(args, null, out options, instanceToUpdate, this.resolveType ??= this.ResolveType, ref this.optionSet);
     }
 
     internal SimpleParser Build(SimpleParserOptions? parserOptions, IEnumerable<Type> commandTypes)
@@ -138,6 +138,7 @@ public sealed class SimpleParserBuilder
 
     private void PreserveOptionsType([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type type)
     {
+        type = Nullable.GetUnderlyingType(type) ?? type; // A nullable structure
         if (this.optionsTypes.ContainsKey(type))
         {
             return;
@@ -177,4 +178,5 @@ public sealed class SimpleParserBuilder
     private readonly Dictionary<Type, PreservedType> optionsTypes = new();
     private SimpleCommandRegistry? registry;
     private Func<Type, PreservedType>? resolveType;
+    private SimpleParser.OptionSet? optionSet; // Reused by TryParseOptions
 }

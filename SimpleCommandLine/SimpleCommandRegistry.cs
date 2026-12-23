@@ -1,9 +1,7 @@
 // Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace SimpleCommandLine;
 
@@ -15,8 +13,9 @@ public sealed class SimpleCommandRegistry
 {
     internal SimpleCommandRegistry(Dictionary<Type, SimpleCommandRegistration> commands, Dictionary<Type, PreservedType> optionsTypes)
     {
-        this.commands = commands.ToFrozenDictionary();
-        this.optionsTypes = optionsTypes.ToFrozenDictionary();
+        // Snapshots of the builder's registrations. They are never modified, so concurrent reads are safe.
+        this.commands = new(commands);
+        this.optionsTypes = new(optionsTypes);
     }
 
     /// <summary>
@@ -30,10 +29,17 @@ public sealed class SimpleCommandRegistry
     public SimpleParser CreateParser(IEnumerable<Type> commandTypes, SimpleParserOptions? parserOptions = null)
     {
         ArgumentNullException.ThrowIfNull(commandTypes);
-        var registrations = commandTypes.Select(type => this.commands.TryGetValue(type, out var registration)
-            ? registration
-            : throw new InvalidOperationException($"Command type '{type}' is not registered. Use SimpleParserBuilder.AddCommand or the generic IUnitConfigurationContext.AddCommand/AddSubcommand methods during configuration."));
-        return new SimpleParser(registrations, parserOptions, this.ResolveType);
+        return new SimpleParser(this.GetRegistrations(commandTypes), parserOptions, this.ResolveType);
+    }
+
+    private IEnumerable<SimpleCommandRegistration> GetRegistrations(IEnumerable<Type> commandTypes)
+    {
+        foreach (var type in commandTypes)
+        {
+            yield return this.commands.TryGetValue(type, out var registration)
+                ? registration
+                : throw new InvalidOperationException($"Command type '{type}' is not registered. Use SimpleParserBuilder.AddCommand or the generic IUnitConfigurationContext.AddCommand/AddSubcommand methods during configuration.");
+        }
     }
 
     private PreservedType ResolveType(Type type)
@@ -41,6 +47,6 @@ public sealed class SimpleCommandRegistry
             ? preserved
             : throw new InvalidOperationException($"Options type '{type}' is not registered. Call SimpleParserBuilder.AddOptionsType<{type.Name}>() or IUnitConfigurationContext.AddOptionsType<{type.Name}>() during configuration.");
 
-    private readonly FrozenDictionary<Type, SimpleCommandRegistration> commands;
-    private readonly FrozenDictionary<Type, PreservedType> optionsTypes;
+    private readonly Dictionary<Type, SimpleCommandRegistration> commands;
+    private readonly Dictionary<Type, PreservedType> optionsTypes;
 }
