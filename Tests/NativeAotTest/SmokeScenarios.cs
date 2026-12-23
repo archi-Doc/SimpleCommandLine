@@ -133,6 +133,17 @@ public static class SmokeScenarios
         Check(primitives.Int == -90000 && primitives.UInt == 90000 && primitives.Long == -1234567890123 && primitives.ULong == 1234567890123, "large integer values");
         Check(primitives.Bool && primitives.Float == 1.5f && primitives.Double == -2.25 && primitives.Decimal == 3.75m && primitives.Char == 'x', "other primitive values");
 
+        var structureBuilder = new SimpleParserBuilder().AddOptionsType<StructureOptions>().AddOptionsType<PlainStructureOptions?>().AddOptionsType<NestedOptions>();
+        Check(structureBuilder.TryParseOptions<StructureRootOptions>("-structure {-text a} -nullable {-number 6 -nested {-value 7}}", out var structures), "structure options");
+        Check(structures!.Structure.Number == 5 && structures.Structure.Text == "a", "explicit structure constructor");
+        Check(structures.Nullable is { Number: 6, Nested.Value: 7 }, "implicit constructor of a nullable structure");
+        Check(structureBuilder.TryParseOptions<StructureRootOptions>(string.Empty, out structures) && structures.Structure.Number == 0 && structures.Nullable is { Number: 0, Nested: not null }, "unspecified structures");
+        Check(structureBuilder.TryParseOptions<StructureOptions>("-text b", out var structure) && structure.Number == 5 && structure.Text == "b", "standalone structure");
+        var structureParser = structureBuilder.AddCommand<StructureCommand, PlainStructureOptions>().Build(settings);
+        Check(structureParser.Parse("structure -number 8"), "structure command options");
+        await structureParser.Execute(cancellation.Token);
+        Check(((StructureCommand)structureParser.CurrentCommand!.CommandInstance).Received is { Number: 8, Nested: not null }, "structure command execution");
+
         var unitBuilder = new UnitBuilder();
         unitBuilder.Configure(context => GroupCommand.RegisterAndGetChildGroup(context).AddCommand(typeof(PlainCommand)));
         var unit = unitBuilder.Build();
@@ -329,6 +340,49 @@ public static class SmokeScenarios
     private sealed class CircularCommand : ISimpleCommand<CircularOptions>
     {
         public Task Execute(CircularOptions options, string[] args, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class StructureRootOptions
+    {
+        [SimpleOption("structure")]
+        public StructureOptions Structure { get; set; }
+
+        [SimpleOption("nullable")]
+        public PlainStructureOptions? Nullable { get; set; }
+    }
+
+    private struct StructureOptions
+    {
+        public StructureOptions()
+        {
+        }
+
+        [SimpleOption("number")]
+        public int Number { get; set; } = 5;
+
+        [SimpleOption("text")]
+        public string Text { get; set; } = "default";
+    }
+
+    private struct PlainStructureOptions
+    {
+        [SimpleOption("number")]
+        public int Number { get; set; }
+
+        [SimpleOption("nested")]
+        public NestedOptions? Nested { get; set; }
+    }
+
+    [SimpleCommand("structure")]
+    private sealed class StructureCommand : ISimpleCommand<PlainStructureOptions>
+    {
+        public PlainStructureOptions Received { get; private set; }
+
+        public Task Execute(PlainStructureOptions options, string[] args, CancellationToken cancellationToken)
+        {
+            this.Received = options;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class PrimitiveOptions

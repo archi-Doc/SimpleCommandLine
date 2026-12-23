@@ -1,22 +1,17 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Arc;
 using Arc.Unit;
 using Microsoft.Extensions.DependencyInjection;
-using Tinyhand;
 
 namespace SimpleCommandLine;
 
@@ -81,8 +76,6 @@ public class SimpleParser : ISimpleParser
     internal const char OptionPrefix = '-';
     internal const char DelimiterChar = (char)0x1E; // Record separator
 
-    private static readonly TinyhandSerializerOptions SerializerOptions = TinyhandSerializerOptions.ConvertToStrictString;
-
     /// <summary>
     /// Parses the arguments into an options class, without registering any command.<br/>
     /// Each array element is one argument; spaces, empty values and literal quotes are preserved.
@@ -90,12 +83,16 @@ public class SimpleParser : ISimpleParser
     /// <typeparam name="TOptions">The type of the options class.</typeparam>
     /// <param name="args">The arguments.</param>
     /// <param name="options">When this method returns, contains the parsed options.</param>
-    /// <param name="instanceToUpdate">The instance to set the values on. Use <see langword="null"/> to create a new instance.</param>
+    /// <param name="instanceToUpdate">The instance to set the values on. Use <see langword="null"/> (<see langword="default"/> for a structure) to create a new instance.</param>
     /// <returns><see langword="true"/> if an instance is available and required values are supplied; otherwise, <see langword="false"/>.</returns>
     /// <remarks>Unknown names and invalid optional values are ignored. An existing instance may be partially updated on failure.</remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public static bool TryParseOptions<TOptions>(string[] args, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate = default)
-        => TryParseOptionsCore(args, out options, instanceToUpdate, PreservedType.FromReflection, false);
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        return TryParseOptionsCore(args, null, out options, instanceToUpdate, PreservedType.FromReflection, ref OptionSetCache<TOptions>.OptionSet);
+    }
 
     /// <summary>
     /// Parses the command line into an options class, without registering any command.
@@ -103,7 +100,7 @@ public class SimpleParser : ISimpleParser
     /// <typeparam name="TOptions">The type of the options class.</typeparam>
     /// <param name="commandLine">The command line.</param>
     /// <param name="options">When this method returns, contains the parsed options.</param>
-    /// <param name="instanceToUpdate">The instance to set the values on. Use <see langword="null"/> to create a new instance.</param>
+    /// <param name="instanceToUpdate">The instance to set the values on. Use <see langword="null"/> (<see langword="default"/> for a structure) to create a new instance.</param>
     /// <returns>
     /// <see langword="true"/> if the options are created. Unknown option names and values that cannot be converted
     /// are ignored; a missing required value or an instance creation failure results in <see langword="false"/>.
@@ -111,7 +108,7 @@ public class SimpleParser : ISimpleParser
     /// <remarks>Required values must be supplied on each call. An existing instance may be partially updated on failure.</remarks>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public static bool TryParseOptions<TOptions>(string commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate = default)
-        => TryParseOptionsCore(commandLine, out options, instanceToUpdate, PreservedType.FromReflection);
+        => TryParseOptionsCore(null, commandLine, out options, instanceToUpdate, PreservedType.FromReflection, ref OptionSetCache<TOptions>.OptionSet);
 
     /// <summary>
     /// Holds a registered command's metadata, options, and cached execution instance.
@@ -133,32 +130,20 @@ public class SimpleParser : ISimpleParser
 
         internal Command(SimpleParser parser, SimpleCommandRegistration registration, SimpleCommandAttribute attribute)
         {
-            var commandType = registration.CommandType;
             this.Parser = parser;
-            this.CommandType = commandType;
-            this.CommandInterface = registration.CommandInterface;
-            this.OptionsType = registration.OptionsType;
-            this.execute = registration.Execute;
+            this.registration = registration;
             this.CommandName = attribute.CommandName;
-            this.Alias = attribute.Alias;
-            this.IsDefault = attribute.IsDefault;
+            this.Alias = attribute.Alias?.Trim() ?? string.Empty;
+            this.IsDefault = attribute.IsDefault || this.CommandName.Length == 0;
             this.Description = attribute.Description;
             this.IsCommandGroup = attribute.IsCommandGroup;
 
-            if (this.CommandName == string.Empty)
+            if (this.Parser.ParserOptions.ServiceProvider is null && !registration.HasConstructor)
             {
-                this.IsDefault = true;
+                throw new InvalidOperationException($"Default constructor (parameterless constructor) is required for type '{registration.CommandType}'.");
             }
 
-            var constructor = this.CommandType.GetConstructor(Type.EmptyTypes);
-            if (this.Parser.ParserOptions.ServiceProvider == null && constructor == null)
-            {
-                throw new InvalidOperationException($"Default constructor (parameterless constructor) is required for type '{commandType.ToString()}'.");
-            }
-
-            this.constructorInvoker = constructor is null ? null : ConstructorInvoker.Create(constructor);
-
-            this.OptionSet = new OptionSet(this.Parser, this.OptionsType, null);
+            this.OptionSet = new OptionSet(this.Parser, registration.OptionsType);
         }
 
         /// <summary>
@@ -168,8 +153,8 @@ public class SimpleParser : ISimpleParser
         /// <returns>A task that represents the command execution.</returns>
         public Task Execute(CancellationToken cancellationToken)
         {
-            var args = this.OptionSet.RemainingArguments ?? Array.Empty<string>();
-            return this.execute(this.CommandInstance, this.OptionSet.Instance, args, cancellationToken);
+            var args = this.OptionSet.RemainingArguments ?? [];
+            return this.registration.Execute(this.CommandInstance, this.OptionSet.Instance, args, cancellationToken) ?? Task.CompletedTask;
         }
 
         /// <summary>
@@ -181,17 +166,17 @@ public class SimpleParser : ISimpleParser
         /// Gets the type of the command class.
         /// </summary>
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
-        public Type CommandType { get; }
+        public Type CommandType => this.registration.CommandType;
 
         /// <summary>
         /// Gets the implemented interface: <see cref="ISimpleCommand"/> or the generic definition of <see cref="ISimpleCommand{TOptions}"/>.
         /// </summary>
-        public Type CommandInterface { get; }
+        public Type CommandInterface => this.registration.CommandInterface;
 
         /// <summary>
         /// Gets the type of the options class, or <see langword="null"/> if the command has no options.
         /// </summary>
-        public Type? OptionsType { get; }
+        public Type? OptionsType => this.registration.OptionsType;
 
         /// <summary>
         /// Gets the name of the command.
@@ -228,21 +213,10 @@ public class SimpleParser : ISimpleParser
         /// </summary>
         /// <remarks>The instance is reused by this parser, including when its DI registration is transient.</remarks>
         /// <exception cref="InvalidOperationException">The provider does not resolve the command and no parameterless constructor is available.</exception>
-        public object CommandInstance
-        {
-            get
-            {
-                if (this.commandInstance is null)
-                {
-                    this.commandInstance = this.Parser.ParserOptions.ServiceProvider?.GetService(this.CommandType);
-                    this.commandInstance ??= this.constructorInvoker is not null
-                        ? this.constructorInvoker.Invoke()
-                        : throw new InvalidOperationException($"Command type '{this.CommandType}' was not resolved by the service provider and has no parameterless constructor.");
-                }
-
-                return this.commandInstance;
-            }
-        }
+        public object CommandInstance => this.commandInstance ??=
+            this.Parser.ParserOptions.ServiceProvider?.GetService(this.CommandType) ??
+            this.registration.CreateInstance() ??
+            throw new InvalidOperationException($"Command type '{this.CommandType}' was not resolved by the service provider and has no parameterless constructor.");
 
         /// <summary>
         /// Appends the name, the description and the options of this command to a help message.
@@ -255,8 +229,7 @@ public class SimpleParser : ISimpleParser
             this.OptionSet.AppendOption(sb, false);
         }
 
-        private readonly ConstructorInvoker? constructorInvoker;
-        private readonly Func<object, object?, string[], CancellationToken, Task> execute;
+        private readonly SimpleCommandRegistration registration;
         private object? commandInstance;
     }
 
@@ -270,72 +243,74 @@ public class SimpleParser : ISimpleParser
         /// </summary>
         /// <param name="parser">The parser which collects error messages.</param>
         /// <param name="optionsType">The type of the options class. Use <see langword="null"/> for a command without options.</param>
-        /// <param name="optionStack">The types being processed, used to detect a circular dependency.</param>
+        /// <param name="parent">The option set which contains this nested one, used to detect a circular dependency.</param>
         /// <exception cref="InvalidOperationException">The options type is not valid (circular dependency, duplicate option name, and so on).</exception>
-        internal OptionSet(ISimpleParser parser, Type? optionsType, Stack<Type>? optionStack)
+        internal OptionSet(ISimpleParser parser, Type? optionsType, OptionSet? parent = null)
         {
-            optionStack ??= new();
-            if (optionsType != null)
-            {
-                if (optionStack.Contains(optionsType))
-                {
-                    var s = string.Join(SimpleParser.OptionPrefix, optionStack.Select(x => x.Name));
-                    throw new InvalidOperationException($"Circular dependency of option classes is detected ({s}).");
-                }
-                else
-                {
-                    optionStack.Push(optionsType);
-                }
-            }
-
             this.Parser = parser;
-            if (optionsType is not null)
-            {
-                this.OptionsType = parser.ResolveType(optionsType).Type;
-                this.OptionsTypeIdentifier = TinyhandTypeIdentifier.GetTypeIdentifier(optionsType);
-            }
-
-            this.LongNameToOption = new(StringComparer.OrdinalIgnoreCase);
+            this.parent = parent;
             this.ShortNameToOption = new(StringComparer.OrdinalIgnoreCase);
-            if (this.OptionsType is null)
+            if (optionsType is null)
             {
-                this.Options = new(0);
+                this.LongNameToOption = new(StringComparer.OrdinalIgnoreCase);
+                this.Options = new();
             }
             else
             {
-                var constructor = this.OptionsType.GetConstructor(Type.EmptyTypes);
-                if (constructor is null && !TinyhandTypeIdentifier.IsRegistered(this.OptionsTypeIdentifier))
+                optionsType = Nullable.GetUnderlyingType(optionsType) ?? optionsType; // A nullable structure
+                if (parent is not null)
                 {
-                    throw new InvalidOperationException($"Default constructor (parameterless constructor) is required for type '{this.OptionsType.ToString()}'.");
+                    ThrowIfCircular(optionsType, parent);
                 }
 
-                this.constructorInvoker = constructor is null || this.OptionsType.IsAbstract ? null : ConstructorInvoker.Create(constructor);
-
-                var members = GetOptionMembers(this.OptionsType);
-                this.Options = new(members.Length);
-                foreach (var (memberInfo, optionAttribute) in members)
+                this.OptionsType = parser.ResolveType(optionsType).Type;
+                this.metadata = OptionsMetadata.Get(this.OptionsType);
+                if (!this.metadata.HasConstructor && !TinyhandOptions.IsRegistered(this.OptionsType))
                 {
-                    var option = new Option(this.Parser, this.OptionsType, memberInfo, optionAttribute, optionStack);
+                    throw new InvalidOperationException($"Default constructor (parameterless constructor) is required for type '{this.OptionsType}'.");
+                }
+
+                var members = this.metadata.Members;
+                this.LongNameToOption = new(members.Length, StringComparer.OrdinalIgnoreCase);
+                this.Options = new(members.Length);
+                foreach (var (member, attribute) in members)
+                {
+                    var option = new Option(this, member, attribute);
                     this.Options.Add(option);
 
                     if (!this.LongNameToOption.TryAdd(option.LongName, option))
                     {
-                        throw new InvalidOperationException($"Long option name '{option.LongName}' ({this.OptionsType.ToString()}) already exists.");
+                        ThrowDuplicateName("Long option name", option.LongName, this.OptionsType);
                     }
 
-                    if (option.ShortName != null && !this.ShortNameToOption.TryAdd(option.ShortName, option))
+                    if (option.ShortName is not null && !this.ShortNameToOption.TryAdd(option.ShortName, option))
                     {
-                        throw new InvalidOperationException($"Short option name '{option.ShortName}' ({this.OptionsType.ToString()}) already exists.");
+                        ThrowDuplicateName("Short option name", option.ShortName, this.OptionsType);
                     }
 
                     this.hasRequiredOption |= option.IsRequired;
                     this.hasEnvironmentOption |= option.ReadFromEnvironment;
+                    this.hasNestedOption |= option.NestedOptionSet is not null;
                 }
             }
 
-            if (optionsType != null)
+            this.longNameLookup = this.LongNameToOption.GetAlternateLookup<ReadOnlySpan<char>>();
+            this.shortNameLookup = this.ShortNameToOption.GetAlternateLookup<ReadOnlySpan<char>>();
+
+            static void ThrowIfCircular(Type optionsType, OptionSet parent)
             {
-                optionStack.Pop();
+                var names = new List<string>();
+                var circular = false;
+                for (var x = parent; x is not null; x = x.parent)
+                {
+                    names.Add(x.OptionsType!.Name);
+                    circular |= x.OptionsType == optionsType;
+                }
+
+                if (circular)
+                {
+                    throw new InvalidOperationException($"Circular dependency of option classes is detected ({string.Join(SimpleParser.OptionPrefix, names)}).");
+                }
             }
         }
 
@@ -360,115 +335,100 @@ public class SimpleParser : ISimpleParser
             ArgumentNullException.ThrowIfNull(args);
             ArgumentOutOfRangeException.ThrowIfNegative(startIndex);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(startIndex, args.Length);
-            return this.ParseCore(args, startIndex, acceptUnknownOptionName, true);
+            return this.ParseCore(new(args, true), startIndex, acceptUnknownOptionName);
         }
 
-        internal bool ParseCore(string[] args, int startIndex, bool acceptUnknownOptionName, bool processArguments)
+        /// <summary>
+        /// Splits the command line and parses the tokens up to the first command separator.
+        /// </summary>
+        /// <param name="commandLine">The command line.</param>
+        /// <param name="acceptUnknownOptionName"><see langword="true"/> to ignore an unknown option name.</param>
+        /// <returns><see langword="true"/> if the arguments are successfully parsed.</returns>
+        internal bool ParseCore(ReadOnlySpan<char> commandLine, bool acceptUnknownOptionName)
         {
-            this.FatalError = false;
-            this.RemainingArguments = null;
-            var errorFlag = false;
-            var nextRequiredOption = 0;
-            List<string>? remaining = null;
-            this.remainingBuffer?.Clear();
-            var options = CollectionsMarshal.AsSpan(this.Options);
-            var longLookup = this.LongNameToOption.GetAlternateLookup<ReadOnlySpan<char>>();
-            var shortLookup = this.ShortNameToOption.GetAlternateLookup<ReadOnlySpan<char>>();
-
-            foreach (var x in options)
+            var ranges = new SimpleParserHelper.RangeList(stackalloc int[SimpleParserHelper.RangeList.InitialLength]);
+            try
             {
-                x.Reset();
+                SimpleParserHelper.SplitFirstCommand(commandLine, this.Parser.ParserOptions, ref ranges);
+                return this.ParseCore(new(commandLine, ranges.AsSpan()), 0, acceptUnknownOptionName);
             }
+            finally
+            {
+                ranges.Dispose();
+            }
+        }
 
-            if (this.OptionsType is not null && this.Instance is null)
+        internal bool ParseCore(in ArgumentList args, int startIndex, bool acceptUnknownOptionName)
+        {
+            this.ResetState();
+            this.remainingIndexes?.Clear();
+            var instance = this.Instance;
+            if (instance is null && this.OptionsType is not null)
             {
                 this.Parser.AddErrorMessage($"Could not create options of Type '{this.OptionsType}'.");
                 this.FatalError = true;
                 return false;
             }
 
+            var errorFlag = false;
+            var nextRequiredOption = 0;
+            var options = this.Options;
             for (var n = startIndex; n < args.Length; n++)
             {
-                if (args[n].IsOptionName())
+                var argument = args[n];
+                if (argument.IsOptionName())
                 {// -option
-                    var name = args[n].AsSpan().TrimStart(SimpleParser.OptionPrefix);
-                    if (!longLookup.TryGetValue(name, out var option))
-                    {
-                        shortLookup.TryGetValue(name, out option);
-                    }
-
-                    if (option != null)
-                    {// Option found
-                        if (n + 1 < args.Length)
+                    var name = argument.TrimStart(SimpleParser.OptionPrefix);
+                    if (!this.longNameLookup.TryGetValue(name, out var option) &&
+                        !this.shortNameLookup.TryGetValue(name, out option))
+                    {// Option not found
+                        (this.remainingIndexes ??= new()).Add(n);
+                        if (!acceptUnknownOptionName && this.Parser.ParserOptions.RejectUnknownOptionNames)
                         {
-                            if (!args[n + 1].IsOptionName() && args[n + 1] != SimpleParser.CommandSeparatorString)
-                            {
-                                n++;
-                                if (option.ParseCore(args[n], this.Instance, acceptUnknownOptionName, processArguments))
-                                {
-                                    option.IsValueSet = true;
-                                }
-                                else
-                                {// Parse error
-                                    this.Parser.AddErrorMessage($"Could not convert '{args[n]}' to Type '{option.DeclaredType.Name}' ({args[n - 1]} {args[n]})");
-                                    errorFlag = true;
-                                }
-                            }
-                            else
-                            {
-                                this.Parser.AddErrorMessage($"No corresponding value found for option '{option.LongName}'");
-                                errorFlag = true;
-                            }
-                        }
-                        else
-                        {// The value for the option '' is required.
-                            this.Parser.AddErrorMessage($"No corresponding value found for option '{option.LongName}'");
+                            this.AddUnknownOptionError(name);
                             errorFlag = true;
                         }
+                    }
+                    else if (n + 1 >= args.Length || args[n + 1].IsOptionName() || IsCommandSeparator(args[n + 1]))
+                    {// The value for the option is required.
+                        this.Parser.AddErrorMessage($"No corresponding value found for option '{option.LongName}'");
+                        errorFlag = true;
                     }
                     else
-                    {// Option not found
-                        (remaining ??= this.remainingBuffer ??= new()).Add(args[n]);
-
-                        if (this.Parser.ParserOptions.RejectUnknownOptionNames && !acceptUnknownOptionName)
-                        {
-                            if (this.OptionsType == null)
-                            {
-                                this.Parser.AddErrorMessage($"Option '{name}' is invalid");
-                            }
-                            else
-                            {
-                                this.Parser.AddErrorMessage($"Option '{name}' is not found in Type: {this.OptionsType.ToString()}");
-                            }
-
-                            errorFlag = true;
-                        }
-                    }
-                }
-                else if (args[n].Length == 1 && args[n][0] == SimpleParser.CommandSeparator)
-                {// '|' CommandSeparator
-                    break;
-                }
-                else
-                {
-                    if (this.hasRequiredOption &&
-                        this.Parser.ParserOptions.AllowPositionalRequiredOptions &&
-                        FindUnsetRequiredOption(options, ref nextRequiredOption) is { } option)
-                    {
-                        if (option.ParseCore(args[n], this.Instance, acceptUnknownOptionName, processArguments))
+                    {// Option found
+                        n++;
+                        if (option.ParseCore(args[n], args.GetSource(n), instance, acceptUnknownOptionName, args.IsRaw))
                         {
                             option.IsValueSet = true;
                         }
                         else
                         {// Parse error
-                            this.Parser.AddErrorMessage($"Could not convert '{args[n]}' to Type '{option.DeclaredType.Name}' ({option.LongName})");
+                            this.AddConversionError(option, args[n], argument);
                             errorFlag = true;
                         }
-
-                        continue;
                     }
-
-                    (remaining ??= this.remainingBuffer ??= new()).Add(args[n]);
+                }
+                else if (IsCommandSeparator(argument))
+                {// '|' CommandSeparator
+                    break;
+                }
+                else if (this.hasRequiredOption &&
+                    this.Parser.ParserOptions.AllowPositionalRequiredOptions &&
+                    FindUnsetRequiredOption(options, ref nextRequiredOption) is { } option)
+                {
+                    if (option.ParseCore(argument, args.GetSource(n), instance, acceptUnknownOptionName, args.IsRaw))
+                    {
+                        option.IsValueSet = true;
+                    }
+                    else
+                    {// Parse error
+                        this.AddConversionError(option, argument, default);
+                        errorFlag = true;
+                    }
+                }
+                else
+                {
+                    (this.remainingIndexes ??= new()).Add(n);
                 }
             }
 
@@ -477,63 +437,37 @@ public class SimpleParser : ISimpleParser
                 errorFlag |= !this.ReadFromEnvironment(options, acceptUnknownOptionName);
             }
 
-            foreach (var x in options)
+            if (this.hasRequiredOption)
             {
-                if (x.IsValueSet)
+                foreach (var x in options)
                 {
-                    continue;
-                }
-
-                if (x.IsRequired)
-                {// Value required.
-                    this.Parser.AddErrorMessage($"Value is required for option '{x.LongName}' <{this.OptionsType?.Name}>");
-                    errorFlag = true;
-                    this.FatalError = true;
-                }
-
-                if (x.NestedOptionSet != null && this.Instance is { } instance)
-                {// Set instance.
-                    x.NestedOptionSet.instance ??= x.GetValue(instance);
-                    if (x.NestedOptionSet.instance != null)
-                    {
-                        x.IsValueSet = true;
-                    }
-                    else if (x.NestedOptionSet.Instance is { } nested)
-                    {
-                        x.SetValue(instance, nested);
-                        x.IsValueSet = true;
+                    if (x.IsRequired && !x.IsValueSet)
+                    {// Value required.
+                        this.Parser.AddErrorMessage($"Value is required for option '{x.LongName}' <{this.OptionsType!.Name}>");
+                        this.FatalError = true;
                     }
                 }
             }
 
-            if (errorFlag)
+            if (this.hasNestedOption)
             {
-                remaining?.Clear();
+                this.InitializeNestedOptions(instance!, true);
+            }
+
+            if (errorFlag || this.FatalError)
+            {
                 return false;
             }
 
-            if (remaining is null)
-            {
-                this.RemainingArguments = Array.Empty<string>();
-                return true;
-            }
-
-            var remainingArguments = new string[remaining.Count];
-            for (var i = 0; i < remainingArguments.Length; i++)
-            {
-                // A brace-enclosed value contains a nested command line, whose escapes belong to its own parser.
-                remainingArguments[i] = processArguments && !remaining[i].StartsWith(SimpleParser.OpenBrace)
-                    ? SimpleParserHelper.ProcessArgument(remaining[i], this.Parser.ParserOptions, ArgumentProcessing.ReplaceNewlinesWithSpace)
-                    : remaining[i];
-            }
-
-            this.RemainingArguments = remainingArguments;
-            remaining.Clear();
+            this.RemainingArguments = this.CreateRemainingArguments(args);
             return true;
 
-            static Option? FindUnsetRequiredOption(ReadOnlySpan<Option> options, ref int index)
+            static bool IsCommandSeparator(ReadOnlySpan<char> argument)
+                => argument.Length == 1 && argument[0] == SimpleParser.CommandSeparator;
+
+            static Option? FindUnsetRequiredOption(List<Option> options, ref int index)
             {
-                for (; index < options.Length; index++)
+                for (; index < options.Count; index++)
                 {
                     var x = options[index];
                     if (x.IsRequired && !x.IsValueSet)
@@ -547,6 +481,38 @@ public class SimpleParser : ISimpleParser
         }
 
         /// <summary>
+        /// Creates a nested instance from the argument, using Tinyhand first if the type is registered.
+        /// </summary>
+        /// <param name="argument">The nested command line, usually enclosed in braces.</param>
+        /// <param name="acceptUnknownOptionName"><see langword="true"/> to ignore an unknown option name.</param>
+        /// <returns>The nested instance, or <see langword="null"/> if the argument is invalid (the previous instance is retained).</returns>
+        internal object? ParseNested(ReadOnlySpan<char> argument, bool acceptUnknownOptionName)
+        {
+            // Each occurrence supplies a fresh nested value; never reuse a previous parse result.
+            var previous = this.instance;
+            this.instance = null;
+            if (TinyhandOptions.TryParse(this.OptionsType!, argument) is { } value)
+            {
+                this.SetInstance(value);
+                return value;
+            }
+
+            if (argument.Length >= 2 && argument[0] == SimpleParser.OpenBrace && argument[^1] == SimpleParser.CloseBrace)
+            {
+                argument = argument.Slice(1, argument.Length - 2);
+            }
+
+            if (this.ParseCore(argument, acceptUnknownOptionName))
+            {
+                return this.instance;
+            }
+
+            // Discard the partial value so that the nested instance stays in sync with the member.
+            this.SetInstance(previous);
+            return null;
+        }
+
+        /// <summary>
         /// Gets the type of the options class, or <see langword="null"/> if the command has no options.
         /// </summary>
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)]
@@ -555,7 +521,7 @@ public class SimpleParser : ISimpleParser
         /// <summary>
         /// Gets the Tinyhand type identifier used for serialization and reconstruction.
         /// </summary>
-        public uint OptionsTypeIdentifier { get; }
+        public uint OptionsTypeIdentifier => this.OptionsType is null ? 0 : TinyhandOptions.GetTypeIdentifier(this.OptionsType);
 
         /// <summary>
         /// Gets options in base-to-derived reflection order, with overrides replacing their base member.
@@ -606,11 +572,11 @@ public class SimpleParser : ISimpleParser
         {
             if (addName)
             {
-                sb.AppendLine($"{{{this.OptionsType?.Name}}}");
+                sb.AppendLine($"{{{this.OptionsType!.Name}}}");
             }
 
-            var options = CollectionsMarshal.AsSpan(this.Options);
-            if (options.Length == 0)
+            var options = this.Options;
+            if (options.Count == 0)
             {
                 sb.AppendLine();
                 return;
@@ -694,54 +660,21 @@ public class SimpleParser : ISimpleParser
         internal void ResetInstance() => this.instance = null;
 
         /// <summary>
-        /// Gets the members annotated with <see cref="SimpleOptionAttribute"/> (base type -> derived type).<br/>
-        /// The result is cached since reflection is relatively expensive.
+        /// Clears the results of the previous parse, including the nested instances. <see cref="Instance"/> is retained.
         /// </summary>
-        /// <param name="optionsType">The options type.</param>
-        /// <returns>An array of members and their attributes.</returns>
-        private static (MemberInfo MemberInfo, SimpleOptionAttribute Attribute)[] GetOptionMembers([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type optionsType)
+        internal void ResetState()
         {
-            if (OptionMembersCache.TryGetValue(optionsType, out var cached))
+            this.FatalError = false;
+            this.RemainingArguments = null;
+            foreach (var x in this.Options)
             {
-                return cached;
-            }
-
-            var list = new List<(MemberInfo, SimpleOptionAttribute)>();
-            if (optionsType.BaseType is { } baseType && baseType != typeof(object))
-            {
-                list.AddRange(GetOptionMembers(baseType));
-            }
-
-            foreach (var member in optionsType.GetMembers(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-            {
-                if ((member.MemberType == MemberTypes.Field || member.MemberType == MemberTypes.Property) &&
-                    member.GetCustomAttribute<SimpleOptionAttribute>(true) is { } attribute)
+                x.IsValueSet = false;
+                if (x.NestedOptionSet is { } nested)
                 {
-                    if (member is PropertyInfo property &&
-                        (property.GetGetMethod(true) ?? property.GetSetMethod(true)) is { IsVirtual: true })
-                    {
-                        var index = list.FindIndex(x => x.Item1 is PropertyInfo inherited && Overrides(property, inherited));
-                        if (index >= 0)
-                        {
-                            // Keep positional required options in base declaration order while using the override's metadata.
-                            // The base declaration has every accessor (an override may omit one) and dispatches virtually.
-                            list[index] = (list[index].Item1, attribute);
-                            continue;
-                        }
-                    }
-
-                    list.Add((member, attribute));
+                    nested.instance = null;
+                    nested.ResetState();
                 }
             }
-
-            return OptionMembersCache.GetOrAdd(optionsType, list.ToArray());
-
-            static bool Overrides(PropertyInfo property, PropertyInfo inherited)
-                => OverridesAccessor(property.GetGetMethod(true), inherited.GetGetMethod(true)) ||
-                    OverridesAccessor(property.GetSetMethod(true), inherited.GetSetMethod(true));
-
-            static bool OverridesAccessor(MethodInfo? accessor, MethodInfo? inherited)
-                => accessor is { IsVirtual: true } && inherited is not null && accessor.GetBaseDefinition() == inherited.GetBaseDefinition();
         }
 
         /// <summary>
@@ -749,27 +682,103 @@ public class SimpleParser : ISimpleParser
         /// </summary>
         /// <returns>A new instance, or <see langword="null"/> if the instance could not be created.</returns>
         private object? CreateInstance()
+            => this.metadata is null ? null : this.metadata.CreateInstance() ?? TinyhandOptions.TryReconstruct(this.OptionsType!);
+
+        /// <summary>
+        /// Replaces the instance with one which was not created by the option parser, and synchronizes the nested option sets.
+        /// </summary>
+        /// <param name="instance">The instance, or <see langword="null"/> if there is none.</param>
+        private void SetInstance(object? instance)
         {
-            if (this.OptionsType is null)
+            this.ResetState();
+            this.instance = instance;
+            if (this.hasNestedOption && instance is not null)
             {
-                return null;
+                this.InitializeNestedOptions(instance, false);
             }
-
-            if (this.constructorInvoker is not null)
-            {
-                try
-                {
-                    return this.constructorInvoker.Invoke();
-                }
-                catch
-                {
-                }
-            }
-
-            return TinyhandTypeIdentifier.TryReconstruct(this.OptionsTypeIdentifier);
         }
 
-        private bool ReadFromEnvironment(ReadOnlySpan<Option> options, bool acceptUnknownOptionName)
+        /// <summary>
+        /// Retains the instances of the nested options which are not specified, including the options nested in them.
+        /// </summary>
+        /// <param name="instance">The options instance which holds the nested instances.</param>
+        /// <param name="createMissing"><see langword="true"/> to create an instance if the member is null.</param>
+        /// <returns><see langword="true"/> if a member of the instance is updated.</returns>
+        private bool InitializeNestedOptions(object instance, bool createMissing)
+        {
+            var updated = false;
+            foreach (var x in this.Options)
+            {
+                if (x.IsValueSet || x.NestedOptionSet is not { } nested)
+                {
+                    continue;
+                }
+
+                nested.instance = x.GetValue(instance);
+                var setValue = false;
+                if (nested.instance is null)
+                {
+                    if (!createMissing || nested.Instance is null)
+                    {
+                        continue;
+                    }
+
+                    setValue = true;
+                }
+
+                var value = nested.instance!;
+                x.IsValueSet = true;
+                if (nested.hasNestedOption && nested.InitializeNestedOptions(value, createMissing))
+                {// A structure is a boxed copy, so it must be written back.
+                    setValue |= value is ValueType;
+                }
+
+                if (setValue)
+                {
+                    x.SetValue(instance, value);
+                    updated = true;
+                }
+            }
+
+            return updated;
+        }
+
+        private string[] CreateRemainingArguments(in ArgumentList args)
+        {
+            if (this.remainingIndexes is not { Count: > 0 })
+            {
+                return [];
+            }
+
+            var indexes = this.remainingIndexes;
+            var remaining = new string[indexes.Count];
+            for (var i = 0; i < remaining.Length; i++)
+            {
+                var argument = args[indexes[i]];
+                string? normalized = null;
+                if (args.IsRaw && !argument.StartsWith(SimpleParser.OpenBrace))
+                {// A brace-enclosed value contains a nested command line, whose escapes belong to its own parser.
+                    argument = SimpleParserHelper.ProcessArgument(argument, this.Parser.ParserOptions, ArgumentProcessing.ReplaceNewlinesWithSpace, out normalized);
+                }
+
+                remaining[i] = SimpleParserHelper.GetString(argument, args.GetSource(indexes[i]), normalized);
+            }
+
+            return remaining;
+        }
+
+        // Error messages are created in separate methods to keep the parsing loop small.
+        private void AddUnknownOptionError(ReadOnlySpan<char> name)
+            => this.Parser.AddErrorMessage(this.OptionsType is null
+                ? $"Option '{name}' is invalid"
+                : $"Option '{name}' is not found in Type: {this.OptionsType}");
+
+        private void AddConversionError(Option option, ReadOnlySpan<char> value, ReadOnlySpan<char> optionName)
+            => this.Parser.AddErrorMessage(optionName.IsEmpty
+                ? $"Could not convert '{value}' to Type '{option.TypeName}' ({option.LongName})"
+                : $"Could not convert '{value}' to Type '{option.TypeName}' ({optionName} {value})");
+
+        private bool ReadFromEnvironment(List<Option> options, bool acceptUnknownOptionName)
         {
             var success = true;
             foreach (var x in options)
@@ -792,7 +801,7 @@ public class SimpleParser : ISimpleParser
                 }
                 else
                 {
-                    this.Parser.AddErrorMessage($"Could not convert the environment value for option '{x.LongName}' to Type '{x.DeclaredType.Name}'.");
+                    this.Parser.AddErrorMessage($"Could not convert the environment value for option '{x.LongName}' to Type '{x.TypeName}'.");
                     success = false;
                 }
             }
@@ -806,12 +815,14 @@ public class SimpleParser : ISimpleParser
 #pragma warning restore SA1401
 #pragma warning restore SA1307 // Accessible fields should begin with upper-case letter
 
-        private static readonly ConcurrentDictionary<Type, (MemberInfo MemberInfo, SimpleOptionAttribute Attribute)[]> OptionMembersCache = new();
-
-        private readonly ConstructorInvoker? constructorInvoker;
+        private readonly OptionSet? parent;
+        private readonly OptionsMetadata? metadata;
+        private readonly Dictionary<string, Option>.AlternateLookup<ReadOnlySpan<char>> longNameLookup;
+        private readonly Dictionary<string, Option>.AlternateLookup<ReadOnlySpan<char>> shortNameLookup;
         private readonly bool hasRequiredOption;
         private readonly bool hasEnvironmentOption;
-        private List<string>? remainingBuffer;
+        private readonly bool hasNestedOption;
+        private List<int>? remainingIndexes; // The arguments which are not consumed as an option.
         private object? defaultInstance;
     }
 
@@ -823,85 +834,35 @@ public class SimpleParser : ISimpleParser
         /// <summary>
         /// Initializes a new instance of the <see cref="Option"/> class.
         /// </summary>
-        /// <param name="parser">The parser which collects error messages.</param>
-        /// <param name="optionsType">The options type being inspected, including inherited members.</param>
-        /// <param name="memberInfo">The field or property annotated with <see cref="SimpleOptionAttribute"/>.</param>
+        /// <param name="optionSet">The option set which contains this option.</param>
+        /// <param name="member">The field or property annotated with <see cref="SimpleOptionAttribute"/>.</param>
         /// <param name="attribute">The <see cref="SimpleOptionAttribute"/> of the member.</param>
-        /// <param name="optionStack">The types being processed, used to detect a circular dependency.</param>
         /// <exception cref="InvalidOperationException">The member is not a settable field or property.</exception>
-        internal Option(ISimpleParser parser, Type optionsType, MemberInfo memberInfo, SimpleOptionAttribute attribute, Stack<Type> optionStack)
+        internal Option(OptionSet optionSet, OptionMember member, SimpleOptionAttribute attribute)
         {
-            this.Parser = parser;
-            this.LongName = attribute.LongName.Trim();
-            this.PropertyInfo = memberInfo as PropertyInfo;
-            this.FieldInfo = memberInfo as FieldInfo;
-            if (this.PropertyInfo is { } propertyInfo)
+            if (member.IsIndexer)
             {
-                if (propertyInfo.GetIndexParameters().Length != 0)
-                {
-                    throw new InvalidOperationException($"{optionsType.Name}.{propertyInfo.Name} is an indexer and cannot be an option.");
-                }
-
-                this.declaredType = propertyInfo.PropertyType;
-                var declaringType = parser.ResolveType(propertyInfo.DeclaringType!).Type;
-                this.FieldInfo = declaringType.GetField($"<{propertyInfo.Name}>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
-                if (propertyInfo.GetSetMethod(true) is { } setMethod)
-                {
-                    this.setInvoker = MethodInvoker.Create(setMethod);
-                }
-
-                if (propertyInfo.GetGetMethod(true) is { } getMethod)
-                {
-                    this.getInvoker = MethodInvoker.Create(getMethod);
-                }
-
-                if (this.setInvoker is null && this.FieldInfo is null)
-                {
-                    throw new InvalidOperationException($"{optionsType.Name}.{propertyInfo.Name} is a getter-only property and inaccessible.");
-                }
+                throw new InvalidOperationException($"{optionSet.OptionsType!.Name}.{member.Name} is an indexer and cannot be an option.");
             }
-            else
+            else if (!member.CanWrite)
             {
-                this.declaredType = this.FieldInfo!.FieldType;
+                throw new InvalidOperationException($"{optionSet.OptionsType!.Name}.{member.Name} is a getter-only property and inaccessible.");
             }
 
-            // Nullable value types (int?, TestEnum?, ...) are handled as their underlying type.
-            var underlyingType = Nullable.GetUnderlyingType(this.declaredType) ?? this.declaredType;
-            if (underlyingType.IsEnum)
-            {// Enum
-                this.enumType = underlyingType;
-            }
-            else if (underlyingType == typeof(string))
-            {// String
-            }
-            else if (SimpleParserHelper.TypeConverters.TryGetValue(underlyingType, out var converter))
-            {// Primitive types
-                this.converter = converter;
-            }
-            else
+            this.member = member;
+            this.parserOptions = optionSet.Parser.ParserOptions;
+            if (member.IsNested)
             {// Option class
-                this.NestedOptionSet = new OptionSet(this.Parser, this.declaredType, optionStack);
+                this.NestedOptionSet = new OptionSet(optionSet.Parser, member.DeclaredType, optionSet);
             }
 
-            if (attribute.ShortName != null)
-            {
-                this.ShortName = attribute.ShortName.Trim();
-                if (this.ShortName.Length == 0)
-                {
-                    this.ShortName = null;
-                }
-            }
-
+            this.LongName = attribute.LongName.Trim();
+            this.ShortName = string.IsNullOrWhiteSpace(attribute.ShortName) ? null : attribute.ShortName.Trim();
             this.Description = attribute.Description;
             this.IsRequired = attribute.IsRequired;
             this.ReadFromEnvironment = attribute.ReadFromEnvironment;
             this.DefaultValueText = attribute.DefaultValueText;
             this.ArgumentProcessing = attribute.ArgumentProcessing;
-
-            var typeName = underlyingType == this.declaredType ? underlyingType.Name : underlyingType.Name + "?";
-            this.OptionText = this.NestedOptionSet is null
-                ? $"-{this.LongName}{(this.ShortName is null ? string.Empty : ", -" + this.ShortName)} <{typeName}>"
-                : $"-{this.LongName}{(this.ShortName is null ? string.Empty : ", -" + this.ShortName)} {{{typeName}}}";
         }
 
         /// <summary>
@@ -915,79 +876,38 @@ public class SimpleParser : ISimpleParser
         /// <returns><see langword="true"/> if the value is assigned; false if the instance is null or conversion fails.</returns>
         /// <remarks>This low-level call does not update <see cref="IsValueSet"/>. Member-access exceptions propagate to the caller.</remarks>
         public bool Parse(string argument, object? instance, bool acceptUnknownOptionName)
-            => this.ParseCore(argument, instance, acceptUnknownOptionName, true);
+            => this.ParseCore(argument, argument, instance, acceptUnknownOptionName, true);
 
-        internal bool ParseCore(string argument, object? instance, bool acceptUnknownOptionName, bool processArguments)
+        internal bool ParseCore(ReadOnlySpan<char> argument, string? source, object? instance, bool acceptUnknownOptionName, bool isRaw)
         {
-            if (instance == null)
+            if (instance is null)
             {
                 return false;
             }
 
-            var span = argument.AsSpan();
             string? normalized = null;
-            if (processArguments && (this.NestedOptionSet is null || !argument.StartsWith(SimpleParser.OpenBrace)))
+            if (isRaw && (this.NestedOptionSet is null || !argument.StartsWith(SimpleParser.OpenBrace)))
             {
-                span = SimpleParserHelper.ProcessArgument(span, this.Parser.ParserOptions, this.ArgumentProcessing, out normalized);
+                argument = SimpleParserHelper.ProcessArgument(argument, this.parserOptions, this.ArgumentProcessing, out normalized);
             }
 
-            object value;
+            object? value;
             if (this.NestedOptionSet is not null)
-            {
-                argument = normalized ?? (span.Length == argument.Length ? argument : span.ToString());
-
-                // Each occurrence supplies a fresh nested value; never reuse a previous parse result.
-                var previous = this.NestedOptionSet.instance;
-                this.NestedOptionSet.instance = null;
-                var typeIdentifier = this.NestedOptionSet.OptionsTypeIdentifier;
-                if (typeIdentifier != 0 && TinyhandTypeIdentifier.IsRegistered(typeIdentifier))
-                {
-                    var obj = TinyhandTypeIdentifier.TryParseOrDeserializeFromString(typeIdentifier, argument, SerializerOptions);
-                    if (obj is not null)
-                    {
-                        this.NestedOptionSet.instance = obj;
-                    }
-                }
-
-                if (this.NestedOptionSet.instance is null)
-                {
-                    var nestedArguments = argument.AsSpan();
-                    if (argument.Length >= 2 && argument.StartsWith(SimpleParser.OpenBrace) && argument.EndsWith(SimpleParser.CloseBrace))
-                    {
-                        nestedArguments = nestedArguments.Slice(1, nestedArguments.Length - 2);
-                    }
-
-                    var ret = this.NestedOptionSet.Parse(SimpleParserHelper.SplitParserArguments(nestedArguments, this.Parser.ParserOptions), 0, acceptUnknownOptionName);
-                    if (!ret || this.NestedOptionSet.Instance == null)
-                    {// Discard the partial value so that the nested instance stays in sync with the member.
-                        this.NestedOptionSet.instance = previous;
-                        return false;
-                    }
-                }
-
-                value = this.NestedOptionSet.Instance!;
+            {// Option class
+                value = this.NestedOptionSet.ParseNested(argument, acceptUnknownOptionName);
             }
-            else if (this.enumType is not null)
-            {// Enum
-                if (!Enum.TryParse(this.enumType, span, true, out var result) || result is null)
-                {
-                    return false;
-                }
-
-                value = result;
-            }
-            else if (this.converter is not null)
-            {// Primitive types
-                if (this.converter(span) is not { } converted)
-                {
-                    return false;
-                }
-
-                value = converted;
+            else if (this.member.Converter is not null)
+            {// Primitive types and enum
+                value = this.member.Converter(argument);
             }
             else
             {// String
-                value = normalized ?? (span.Length == argument.Length ? argument : span.ToString());
+                value = SimpleParserHelper.GetString(argument, source, normalized);
+            }
+
+            if (value is null)
+            {
+                return false;
             }
 
             this.SetValue(instance, value);
@@ -999,28 +919,18 @@ public class SimpleParser : ISimpleParser
         /// </summary>
         /// <param name="instance">The instance of the options class.</param>
         /// <param name="value">The value to set.</param>
-        internal void SetValue(object instance, object value)
-        {
-            if (this.setInvoker is not null)
-            {// Set property
-                this.setInvoker.Invoke(instance, value);
-            }
-            else
-            {// Set field
-                this.FieldInfo!.SetValue(instance, value);
-            }
-        }
+        internal void SetValue(object instance, object value) => this.member.SetValue(instance, value);
 
         /// <summary>
         /// Gets the property this option maps to, or <see langword="null"/> if it maps to a field.
         /// </summary>
-        public PropertyInfo? PropertyInfo { get; }
+        public PropertyInfo? PropertyInfo => this.member.Property;
 
         /// <summary>
         /// Gets the field this option maps to (the backing field when <see cref="PropertyInfo"/> is an auto-property),
         /// or <see langword="null"/> if there is none.
         /// </summary>
-        public FieldInfo? FieldInfo { get; }
+        public FieldInfo? FieldInfo => this.member.Field;
 
         /// <summary>
         /// Gets the long option name.
@@ -1046,7 +956,7 @@ public class SimpleParser : ISimpleParser
         /// <summary>
         /// Gets the name and type of this option as shown in a help message (for example, <c>-count, -c &lt;Int32&gt;</c>).
         /// </summary>
-        public string OptionText { get; }
+        public string OptionText => this.optionText ??= this.CreateOptionText();
 
         /// <summary>
         /// Gets a value indicating whether a value is required for this option.
@@ -1073,7 +983,7 @@ public class SimpleParser : ISimpleParser
         /// <summary>
         /// Gets the declared type of the field or property (<see cref="Nullable{T}"/> included).
         /// </summary>
-        public Type DeclaredType => this.declaredType;
+        public Type DeclaredType => this.member.DeclaredType;
 
         /// <summary>
         /// Gets the nested option set for a nonscalar option; otherwise, <see langword="null"/>.
@@ -1081,49 +991,37 @@ public class SimpleParser : ISimpleParser
         public OptionSet? NestedOptionSet { get; }
 
         /// <summary>
-        /// Gets the parser which provides the parser options.
+        /// Gets the type name shown in help and error messages.
         /// </summary>
-        internal ISimpleParser Parser { get; }
+        internal string TypeName => this.member.TypeName;
 
         /// <summary>
         /// Gets the current value of the member.
         /// </summary>
         /// <param name="instance">The instance of the options class.</param>
         /// <returns>The value, or <see langword="null"/> if it cannot be read.</returns>
-        internal object? GetValue(object? instance)
+        internal object? GetValue(object? instance) => instance is null ? null : this.member.GetValue(instance);
+
+        private string CreateOptionText()
         {
-            if (instance == null)
-            {
-                return null;
-            }
-            else if (this.getInvoker is not null)
-            {// Get property
-                return this.getInvoker.Invoke(instance);
-            }
-            else if (this.FieldInfo != null)
-            {// Get field
-                return this.FieldInfo.GetValue(instance);
-            }
-            else
-            {
-                return null;
-            }
+            var names = this.ShortName is null ? $"-{this.LongName}" : $"-{this.LongName}, -{this.ShortName}";
+            return this.NestedOptionSet is null ? $"{names} <{this.TypeName}>" : $"{names} {{{this.TypeName}}}";
         }
 
-        /// <summary>
-        /// Clears the state of the previous parse (called at the beginning of <see cref="OptionSet.Parse"/>).
-        /// </summary>
-        internal void Reset()
-        {
-            this.IsValueSet = false;
-            this.NestedOptionSet?.instance = default;
-        }
+        private readonly OptionMember member;
+        private readonly SimpleParserOptions parserOptions;
+        private string? optionText;
+    }
 
-        private readonly Type declaredType;
-        private readonly Type? enumType;
-        private readonly Func<ReadOnlySpan<char>, object?>? converter;
-        private readonly MethodInvoker? setInvoker;
-        private readonly MethodInvoker? getInvoker;
+    /// <summary>
+    /// Holds the option set of the static <c>TryParseOptions</c> methods while it is not in use.
+    /// </summary>
+    /// <typeparam name="TOptions">The type of the options class.</typeparam>
+    private static class OptionSetCache<TOptions>
+    {
+#pragma warning disable SA1401 // Fields should be private
+        internal static OptionSet? OptionSet;
+#pragma warning restore SA1401 // Fields should be private
     }
 
     private sealed class HollowParser : ISimpleParser
@@ -1161,7 +1059,7 @@ public class SimpleParser : ISimpleParser
     /// </remarks>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public SimpleParser(IEnumerable<Type> commandTypes, SimpleParserOptions? parserOptions = null)
-        : this(commandTypes.Select(SimpleCommandRegistration.FromReflection), parserOptions, PreservedType.FromReflection)
+        : this(SimpleCommandRegistration.FromReflection(commandTypes), parserOptions, PreservedType.FromReflection)
     {
     }
 
@@ -1169,58 +1067,43 @@ public class SimpleParser : ISimpleParser
     {
         this.resolveType = resolveType;
         this.ParserOptions = parserOptions ?? SimpleParserOptions.Standard;
-        this.consoleService = this.ParserOptions.ServiceProvider?.GetService<IConsoleService>();
+        if (this.ParserOptions.ServiceProvider is { } serviceProvider)
+        {
+            this.SetConsoleService(serviceProvider);
+        }
 
         Command? firstOrDefault = null;
         this.NameToCommand = new(StringComparer.OrdinalIgnoreCase);
         this.AliasToCommand = new(StringComparer.OrdinalIgnoreCase);
         this.ErrorMessage = new();
         this.OptionSetUsage = new();
+        this.nameLookup = this.NameToCommand.GetAlternateLookup<ReadOnlySpan<char>>();
+        this.aliasLookup = this.AliasToCommand.GetAlternateLookup<ReadOnlySpan<char>>();
         foreach (var registration in registrations)
         {
-            var x = registration.CommandType;
-            // Get SimpleCommandAttribute
-            var attribute = x.GetCustomAttribute<SimpleCommandAttribute>(true);
-            if (attribute == null)
+            var attribute = registration.Attribute;
+            if (this.NameToCommand.TryGetValue(attribute.CommandName, out var command))
             {
-                throw new InvalidOperationException($"Type '{x.ToString()}' must have SimpleCommandAttribute.");
-            }
-
-            // Get Command from Type x
-            var name = attribute.CommandName;
-            Command? command;
-            if (this.NameToCommand.TryGetValue(name, out command))
-            {
-                if (x != command.CommandType)
-                {// Duplicate name.
-                    throw new InvalidOperationException($"Command name '{name}' ({x.ToString()}) already exists.");
+                if (registration.CommandType != command.CommandType)
+                {
+                    ThrowDuplicateName("Command name", attribute.CommandName, registration.CommandType);
                 }
 
                 continue;
             }
-            else
-            {
-                command = new(this, registration, attribute);
-                this.NameToCommand.Add(name, command);
 
-                // Regards the first command as the default command.
-                if (firstOrDefault == null)
-                {
-                    firstOrDefault = command;
-                }
-                else if (!firstOrDefault.IsDefault && command.IsDefault)
-                {
-                    firstOrDefault = command;
-                }
+            command = new(this, registration, attribute);
+            this.NameToCommand.Add(command.CommandName, command);
+
+            // Regards the first command as the default command.
+            if (firstOrDefault is null || (!firstOrDefault.IsDefault && command.IsDefault))
+            {
+                firstOrDefault = command;
             }
 
-            // Alias
-            if (!string.IsNullOrEmpty(attribute.Alias))
+            if (command.Alias.Length > 0 && !this.AliasToCommand.TryAdd(command.Alias, command))
             {
-                if (!this.AliasToCommand.TryAdd(attribute.Alias, command))
-                {
-                    throw new InvalidOperationException($"Alias '{attribute.Alias}' ({x.ToString()}) already exists.");
-                }
+                ThrowDuplicateName("Alias", command.Alias, registration.CommandType);
             }
         }
 
@@ -1229,7 +1112,7 @@ public class SimpleParser : ISimpleParser
         {
             foreach (var x in this.NameToCommand.Values)
             {
-                if (string.IsNullOrEmpty(x.Alias))
+                if (x.Alias.Length == 0)
                 {
                     var alias = SimpleParserHelper.CreateAliasFromCommandName(x.CommandName);
                     if (alias.Length > 0 && !this.NameToCommand.ContainsKey(alias) && this.AliasToCommand.TryAdd(alias, x))
@@ -1296,7 +1179,9 @@ public class SimpleParser : ISimpleParser
     public bool Parse(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return this.ParseCore(args, null, false);
+        this.originalCommandLine = null;
+        this.originalArguments = args;
+        return this.ParseCore(new(args, false));
     }
 
     /// <summary>
@@ -1307,7 +1192,20 @@ public class SimpleParser : ISimpleParser
     /// <returns><see langword="true"/> for a valid command, help, or version request; otherwise, <see langword="false"/>.</returns>
     /// <remarks>Clears the previous result. Conversion errors request help; user constructors or property accessors may throw.</remarks>
     public bool Parse(string commandLine)
-        => this.ParseCore(SimpleParserHelper.SplitParserArguments(commandLine, this.ParserOptions), commandLine, true);
+    {
+        this.originalCommandLine = commandLine ?? string.Empty;
+        this.originalArguments = [];
+        var ranges = new SimpleParserHelper.RangeList(stackalloc int[SimpleParserHelper.RangeList.InitialLength]);
+        try
+        {
+            SimpleParserHelper.SplitFirstCommand(commandLine, this.ParserOptions, ref ranges);
+            return this.ParseCore(new(commandLine, ranges.AsSpan()));
+        }
+        finally
+        {
+            ranges.Dispose();
+        }
+    }
 
     /// <summary>
     /// Executes the latest parsed command or writes the requested help, error, or version output.
@@ -1325,12 +1223,9 @@ public class SimpleParser : ISimpleParser
         {
             this.ShowVersion();
         }
-        else
+        else if (this.CurrentCommand != null)
         {
-            if (this.CurrentCommand != null)
-            {
-                return this.CurrentCommand.Execute(cancellationToken);
-            }
+            return this.CurrentCommand.Execute(cancellationToken);
         }
 
         return Task.CompletedTask;
@@ -1495,14 +1390,12 @@ public class SimpleParser : ISimpleParser
             return;
         }
 
-        var array = this.NameToCommand.Keys.ToArray();
+        var array = this.GetSortedCommandNames();
         if (array.Length == 0)
         {
             this.WriteLine();
             return;
         }
-
-        Array.Sort(array, StringComparer.OrdinalIgnoreCase);
 
         int windowWidth;
         try
@@ -1661,7 +1554,7 @@ public class SimpleParser : ISimpleParser
     /// <param name="optionSet">The nested option set.</param>
     public void AddOptionSetUsage(OptionSet optionSet)
     {
-        foreach (var x in CollectionsMarshal.AsSpan(this.OptionSetUsage))
+        foreach (var x in this.OptionSetUsage)
         {
             if (x.OptionsType == optionSet.OptionsType)
             {
@@ -1675,7 +1568,9 @@ public class SimpleParser : ISimpleParser
     PreservedType ISimpleParser.ResolveType(Type type) => this.resolveType(type);
 
     private readonly Func<Type, PreservedType> resolveType;
-    private readonly IConsoleService? consoleService;
+    private readonly Dictionary<string, Command>.AlternateLookup<ReadOnlySpan<char>> nameLookup;
+    private readonly Dictionary<string, Command>.AlternateLookup<ReadOnlySpan<char>> aliasLookup;
+    private IConsoleService? consoleService;
     private string? originalCommandLine = string.Empty;
     private string[] originalArguments = [];
 
@@ -1683,28 +1578,48 @@ public class SimpleParser : ISimpleParser
 
     private List<OptionSet> OptionSetUsage { get; }
 
-    internal static bool TryParseOptionsCore<TOptions>(string commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate, Func<Type, PreservedType> resolveType)
-        => TryParseOptionsCore(SimpleParserHelper.SplitParserArguments(commandLine, SimpleParserOptions.Standard), out options, instanceToUpdate, resolveType, true);
-
-    internal static bool TryParseOptionsCore<TOptions>(string[] args, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate, Func<Type, PreservedType> resolveType, bool processArguments)
+    /// <summary>
+    /// Parses an argument array or a command line into an options class, without registering any command.
+    /// </summary>
+    /// <typeparam name="TOptions">The type of the options class.</typeparam>
+    /// <param name="args">The arguments, or <see langword="null"/> to parse <paramref name="commandLine"/>.</param>
+    /// <param name="commandLine">The command line, which is used if <paramref name="args"/> is <see langword="null"/>.</param>
+    /// <param name="options">When this method returns, contains the parsed options.</param>
+    /// <param name="instanceToUpdate">The instance to set the values on, or the default value to create a new instance.</param>
+    /// <param name="resolveType">Gets the preserved options type.</param>
+    /// <param name="cache">The option set of a previous call. It is taken while parsing, so concurrent and nested calls are safe.</param>
+    /// <returns><see langword="true"/> if an instance is available and required values are supplied; otherwise, <see langword="false"/>.</returns>
+    internal static bool TryParseOptionsCore<TOptions>(string[]? args, string? commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate, Func<Type, PreservedType> resolveType, ref OptionSet? cache)
     {
-        var parser = new HollowParser(SimpleParserOptions.Standard, resolveType);
+        var optionSet = Interlocked.Exchange(ref cache, null);
+        if (optionSet?.OptionsType != typeof(TOptions))
+        {
+            optionSet = new OptionSet(new HollowParser(SimpleParserOptions.Standard, resolveType), typeof(TOptions));
+        }
 
-        var optionSet = new OptionSet(parser, typeof(TOptions), null);
-        if (instanceToUpdate != null)
+        // The default value of a structure means that no instance is supplied, as null does for a class.
+        if (instanceToUpdate is not null && (!typeof(TOptions).IsValueType || !EqualityComparer<TOptions>.Default.Equals(instanceToUpdate, default!)))
         {
             optionSet.instance = instanceToUpdate;
         }
 
-        optionSet.ParseCore(args, 0, true, processArguments);
-        if (optionSet.FatalError)
+        if (args is null)
         {
-            options = default;
-            return false;
+            optionSet.ParseCore(commandLine, true);
+        }
+        else
+        {
+            optionSet.ParseCore(new(args, false), 0, true);
         }
 
-        options = (TOptions)optionSet.Instance!;
-        return options != null;
+        var success = !optionSet.FatalError;
+        options = success ? (TOptions)optionSet.Instance! : default;
+
+        // Release the instances before the option set is reused.
+        optionSet.ResetInstance();
+        optionSet.ResetState();
+        Volatile.Write(ref cache, optionSet);
+        return success && options is not null;
     }
 
     /// <summary>
@@ -1715,6 +1630,10 @@ public class SimpleParser : ISimpleParser
     /// <returns><see langword="true"/> if they match.</returns>
     internal static bool OptionEquals(ReadOnlySpan<char> arg, ReadOnlySpan<char> command)
             => arg.TrimStart(SimpleParser.OptionPrefix).Equals(command, StringComparison.OrdinalIgnoreCase);
+
+    [DoesNotReturn]
+    private static void ThrowDuplicateName(string kind, string name, Type type)
+        => throw new InvalidOperationException($"{kind} '{name}' ({type}) already exists.");
 
     private static void AppendUsage(StringBuilder sb, string? commandName)
     {
@@ -1734,10 +1653,11 @@ public class SimpleParser : ISimpleParser
         }
     }
 
-    private bool ParseCore(string[] arguments, string? commandLine, bool processArguments)
+    // This is separate from the constructor, so that the dependent assemblies are not loaded if there is no service provider.
+    private void SetConsoleService(IServiceProvider serviceProvider) => this.consoleService = serviceProvider.GetService<IConsoleService>();
+
+    private bool ParseCore(in ArgumentList arguments)
     {
-        this.originalCommandLine = commandLine;
-        this.originalArguments = commandLine is null ? arguments : [];
         this.HelpCommandName = null;
         this.IsVersionRequested = false;
         this.CurrentCommand = null;
@@ -1791,7 +1711,7 @@ public class SimpleParser : ISimpleParser
         }
 
         command.OptionSet.ResetInstance();
-        if (!command.OptionSet.ParseCore(arguments, start, command.IsCommandGroup, processArguments))
+        if (!command.OptionSet.ParseCore(arguments, start, command.IsCommandGroup))
         {
             this.HelpCommandName = commandSpecified ? command.CommandName : string.Empty;
             return false;
@@ -1801,10 +1721,18 @@ public class SimpleParser : ISimpleParser
         return true;
     }
 
-    private bool TryGetCommandOrAlias(string name, [MaybeNullWhen(false)] out Command command)
-        => this.NameToCommand.TryGetValue(name, out command) || this.AliasToCommand.TryGetValue(name, out command);
+    private bool TryGetCommandOrAlias(ReadOnlySpan<char> name, [MaybeNullWhen(false)] out Command command)
+    {
+        if (name.IsEmpty)
+        {// An empty argument is a value. A command without a name is available only as the default command.
+            command = null;
+            return false;
+        }
 
-    private bool TryProcessHelpAndVersion(string[] arguments)
+        return this.nameLookup.TryGetValue(name, out command) || this.aliasLookup.TryGetValue(name, out command);
+    }
+
+    private bool TryProcessHelpAndVersion(in ArgumentList arguments)
     {
         if (arguments.Length == 0)
         {
@@ -1814,7 +1742,7 @@ public class SimpleParser : ISimpleParser
         if (OptionEquals(arguments[0], HelpName) ||
             (this.ParserOptions.GenerateAliases && OptionEquals(arguments[0], HelpAlias)))
         {// Help
-            this.HelpCommandName = arguments.Length >= 2 && !arguments[1].IsOptionName() && this.NameToCommand.TryGetValue(arguments[1], out var command)
+            this.HelpCommandName = arguments.Length >= 2 && !arguments[1].IsOptionName() && this.nameLookup.TryGetValue(arguments[1], out var command)
                 ? command.CommandName // help command
                 : string.Empty;
             return true;
@@ -1828,11 +1756,14 @@ public class SimpleParser : ISimpleParser
         return false;
     }
 
-    private void AppendList(StringBuilder sb)
+    private void AppendList(StringBuilder sb) => sb.AppendJoin(' ', this.GetSortedCommandNames());
+
+    private string[] GetSortedCommandNames()
     {
-        var array = this.NameToCommand.Keys.ToArray();
-        Array.Sort(array, StringComparer.OrdinalIgnoreCase); // Same order as ShowCommandList(), independent of the current culture.
-        sb.AppendJoin(' ', array);
+        var names = new string[this.NameToCommand.Count];
+        this.NameToCommand.Keys.CopyTo(names, 0);
+        Array.Sort(names, StringComparer.OrdinalIgnoreCase); // Independent of the current culture.
+        return names;
     }
 
     private void AppendCommandList(StringBuilder sb)
@@ -1855,7 +1786,6 @@ public class SimpleParser : ISimpleParser
         sb.AppendLine();
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteLine(ReadOnlySpan<char> message)
     {
         if (this.consoleService is null)
@@ -1868,7 +1798,6 @@ public class SimpleParser : ISimpleParser
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteLine(string? message = default)
     {
         if (this.consoleService is null)

@@ -66,6 +66,46 @@ public class HelperReviewTest
     public void ArgumentProcessingHandlesEmptyResultsAndTrailingBackslashes(string input, ArgumentProcessing processing, string expected)
         => Assert.Equal(expected, SimpleParserHelper.ProcessArgument(input, SimpleParserOptions.Standard, processing));
 
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("C:\\path\\file")]
+    [InlineData("trailing\\")]
+    public void ArgumentProcessingReturnsUnchangedInstances(string input)
+    {
+        foreach (var processing in Enum.GetValues<ArgumentProcessing>())
+        {
+            Assert.Same(input, SimpleParserHelper.ProcessArgument(input, SimpleParserOptions.Standard, processing));
+        }
+    }
+
+    [Theory]
+    [InlineData("\"\"\"a b ", "\"\"\"a b")]
+    [InlineData("'a b ", "'a b")]
+    [InlineData("'a\\' b ", "'a\\' b")]
+    [InlineData("{a 'b} ", "{a 'b}")]
+    [InlineData("{a \"\"\"b} ", "{a \"\"\"b}")]
+    [InlineData("{a {b} ", "{a {b}")]
+    public void UnclosedArgumentsExtendToTheEnd(string input, string expected)
+    {
+        Assert.Equal([expected], input.SplitArguments());
+        Assert.Equal(["first", expected], ("first" + input).SplitArguments());
+    }
+
+    [Fact]
+    public void DelimitersWithWhitespaceProduceTrimmedTokens()
+        => Assert.Equal(["a", "#b #", "c", "# d"], "a #b # c # d ".SplitArguments(" #"));
+
+    [Theory]
+    [InlineData("", "{\"\"\"a}\"\"\"}", "{\"\"\"a}\"\"\"}")]
+    [InlineData("##", "{##a}##}", "{##a}##}")]
+    [InlineData("", "##a b##", "##a")]
+    public void BracesHonorTheDelimiterOfTheParser(string delimiter, string input, string expected)
+    {
+        var parser = new SimpleParserBuilder().AddCommand<ReviewRegressionTest.ForwardCommand>().Build(SimpleParserOptions.Standard with { ReadCommandFromEnvironment = false, ArgumentDelimiter = delimiter });
+        Assert.True(parser.Parse("forward " + input));
+        Assert.Equal(expected, parser.CurrentCommand!.OptionSet.RemainingArguments![0]);
+    }
+
     [Fact]
     public void TripleQuoteTrimmingPreservesInteriorWhitespace()
     {
