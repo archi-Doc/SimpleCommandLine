@@ -16,51 +16,71 @@ using Microsoft.Extensions.DependencyInjection;
 namespace SimpleCommandLine;
 
 /// <summary>
-/// Parses command-line options and dispatches commands, help, or version output.
+/// Parses arguments, runs the selected command, and writes help, errors, and the version.
 /// </summary>
 /// <remarks>
-/// Use <see cref="SimpleParserBuilder"/> for trimming and NativeAOT. A parser holds mutable parse state;
-/// finish each command execution before reusing it and use separate parsers for concurrent operations.
+/// <list type="bullet">
+/// <item><description>Create a parser with <see cref="SimpleParserBuilder"/>. The constructor and the static methods of this class use runtime reflection, and are not suitable for trimming and NativeAOT.</description></item>
+/// <item><description><see cref="ParseAndExecute(string[], CancellationToken)"/> does everything in one call. To set the exit code, call <see cref="Parse(string[])"/> and <see cref="Execute"/> separately, because the library does not set it.</description></item>
+/// <item><description>A parser stores the result of the latest parse, and reuses command objects. Do not parse again until the command has finished, and use a separate parser for each concurrent operation.</description></item>
+/// </list>
 /// </remarks>
+/// <example>
+/// <code><![CDATA[
+/// var parser = new SimpleParserBuilder()
+///     .AddCommand<GreetCommand, GreetOptions>()
+///     .Build();
+///
+/// if (!parser.Parse(args))
+/// {
+///     await parser.Execute(); // Writes the errors and help.
+///     return 1;
+/// }
+///
+/// await parser.Execute(); // Runs the command, or writes help or the version.
+/// return Environment.ExitCode; // A command can set Environment.ExitCode.
+/// ]]></code>
+/// </example>
 public class SimpleParser : ISimpleParser
 {
     /// <summary>
-    /// The command/option name which displays a help message.
+    /// The name that requests help: <c>help</c>, <c>-help</c>, <c>help command</c>, or <c>command -help</c>.
     /// </summary>
+    /// <remarks>After <c>help</c>, an alias or an unknown name shows the help for all commands, and is not an error.</remarks>
     public const string HelpName = "help";
 
     /// <summary>
-    /// The alias of <see cref="HelpName"/>, available when <see cref="SimpleParserOptions.GenerateAliases"/> is enabled.
+    /// The short form of <see cref="HelpName"/>, as the first argument. It is available only if <see cref="SimpleParserOptions.GenerateAliases"/> is <see langword="true"/>.
     /// </summary>
     public const string HelpAlias = "h";
 
     /// <summary>
-    /// The command/option name which displays the version.
+    /// The name that requests the version, as the first argument: <c>version</c> or <c>-version</c>.
     /// </summary>
     public const string VersionName = "version";
 
     /// <summary>
-    /// The character which separates a command line into multiple command lines.
+    /// The character that ends a command. The parser ignores the rest of the input; to run several commands, use <see cref="SimpleParserHelper.SplitCommandLines"/>.
     /// </summary>
     public const char CommandSeparator = '|';
 
     /// <summary>
-    /// The character which separates arguments (like whitespace, but it does not produce a separator token).
+    /// The character that separates arguments in a command-line string, in addition to whitespace.
     /// </summary>
     public const char ArgumentSeparator = ',';
 
     /// <summary>
-    /// The string representation of <see cref="CommandSeparator"/>.
+    /// The <see cref="CommandSeparator"/> as a string.
     /// </summary>
     public const string CommandSeparatorString = "|";
 
     /// <summary>
-    /// The name of the environment variable which holds the command name (see <see cref="SimpleParserOptions.ReadCommandFromEnvironment"/>).
+    /// The name of the environment variable that can select the command (see <see cref="SimpleParserOptions.ReadCommandFromEnvironment"/>).
     /// </summary>
     public const string CommandEnvironmentVariableName = "Command";
 
     /// <summary>
-    /// Gets the default argument delimiter (a triple quote).
+    /// Gets the default value of <see cref="SimpleParserOptions.ArgumentDelimiter"/>, which is three double quotes.
     /// </summary>
     public static ReadOnlySpan<char> DefaultArgumentDelimiter => "\"\"\"";
 
@@ -77,16 +97,23 @@ public class SimpleParser : ISimpleParser
     internal const char DelimiterChar = (char)0x1E; // Record separator
 
     /// <summary>
-    /// Parses the arguments into an options class, without registering any command.<br/>
-    /// Each array element is one argument; spaces, empty values and literal quotes are preserved.
+    /// Parses an array of arguments into an options object, without a command, using runtime reflection.
     /// </summary>
-    /// <typeparam name="TOptions">The type of the options class.</typeparam>
-    /// <param name="args">The arguments.</param>
-    /// <param name="options">When this method returns, contains the parsed options.</param>
-    /// <param name="instanceToUpdate">The instance to set the values on. Use <see langword="null"/> (<see langword="default"/> for a structure) to create a new instance.</param>
-    /// <returns><see langword="true"/> if an instance is available and required values are supplied; otherwise, <see langword="false"/>.</returns>
-    /// <remarks>Unknown names and invalid optional values are ignored. An existing instance may be partially updated on failure.</remarks>
+    /// <typeparam name="TOptions">The options type. Neither this type nor its nested options types need to be registered.</typeparam>
+    /// <param name="args">The options, without a command name. See <see cref="Parse(string[])"/> for the rules.</param>
+    /// <param name="options">The options object, or the default value if the method returns <see langword="false"/>.</param>
+    /// <param name="instanceToUpdate">
+    /// An object to update, or null to create a new one. For a structure, its default value also creates a new one.
+    /// Omitted options keep their values, but required options must be supplied again.
+    /// </param>
+    /// <returns><see langword="true"/> if all required options have values; <see langword="false"/> if a value is missing or the object cannot be created.</returns>
+    /// <remarks>
+    /// For trimming and NativeAOT, use <see cref="SimpleParserBuilder.TryParseOptions{TOptions}(string[], out TOptions, TOptions)"/>.<br/>
+    /// Unknown option names, extra values, and invalid values are ignored. To report them or to show help, use a command and <see cref="Parse(string[])"/>.<br/>
+    /// If the method returns <see langword="false"/>, <paramref name="instanceToUpdate"/> may be partly updated.
+    /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">The options type is invalid.</exception>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public static bool TryParseOptions<TOptions>(string[] args, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate = default)
     {
@@ -95,33 +122,48 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Parses the command line into an options class, without registering any command.
+    /// Parses a command-line string into an options object, without a command, using runtime reflection.
     /// </summary>
-    /// <typeparam name="TOptions">The type of the options class.</typeparam>
-    /// <param name="commandLine">The command line.</param>
-    /// <param name="options">When this method returns, contains the parsed options.</param>
-    /// <param name="instanceToUpdate">The instance to set the values on. Use <see langword="null"/> (<see langword="default"/> for a structure) to create a new instance.</param>
-    /// <returns>
-    /// <see langword="true"/> if the options are created. Unknown option names and values that cannot be converted
-    /// are ignored; a missing required value or an instance creation failure results in <see langword="false"/>.
-    /// </returns>
-    /// <remarks>Required values must be supplied on each call. An existing instance may be partially updated on failure.</remarks>
+    /// <typeparam name="TOptions">The options type. Neither this type nor its nested options types need to be registered.</typeparam>
+    /// <param name="commandLine">The options, without a command name. See <see cref="Parse(string)"/> for the rules.</param>
+    /// <param name="options">The options object, or the default value if the method returns <see langword="false"/>.</param>
+    /// <param name="instanceToUpdate">
+    /// An object to update, or null to create a new one. For a structure, its default value also creates a new one.
+    /// Omitted options keep their values, but required options must be supplied again.
+    /// </param>
+    /// <returns><see langword="true"/> if all required options have values; <see langword="false"/> if a value is missing or the object cannot be created.</returns>
+    /// <remarks>
+    /// For trimming and NativeAOT, use <see cref="SimpleParserBuilder.TryParseOptions{TOptions}(string, out TOptions, TOptions)"/>.<br/>
+    /// Unknown option names, extra values, and invalid values are ignored. To report them or to show help, use a command and <see cref="Parse(string)"/>.<br/>
+    /// If the method returns <see langword="false"/>, <paramref name="instanceToUpdate"/> may be partly updated.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The options type is invalid.</exception>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public static bool TryParseOptions<TOptions>(string commandLine, [MaybeNullWhen(false)] out TOptions options, TOptions? instanceToUpdate = default)
         => TryParseOptionsCore(null, commandLine, out options, instanceToUpdate, PreservedType.FromReflection, ref OptionSetCache<TOptions>.OptionSet);
 
     /// <summary>
-    /// Holds a registered command's metadata, options, and cached execution instance.
+    /// Represents a command of a parser.
     /// </summary>
+    /// <remarks>Get it from <see cref="CurrentCommand"/>, <see cref="TryGetCommand"/>, or <see cref="NameToCommand"/>.</remarks>
+    /// <example>
+    /// <code><![CDATA[
+    /// if (parser.Parse("greet Ada -count 2") && parser.CurrentCommand is { } command)
+    /// {
+    ///     var options = (GreetOptions)command.OptionSet.Instance!; // Name = "Ada", Count = 2
+    ///     var remaining = command.OptionSet.RemainingArguments!;   // Empty
+    /// }
+    /// ]]></code>
+    /// </example>
     public class Command
     {
         /// <summary>
-        /// Initializes a new instance of the <see cref="Command"/> class.
+        /// Initializes a new instance of the <see cref="Command"/> class. Applications do not need this constructor, because a parser creates its commands.
         /// </summary>
-        /// <param name="parser">The parser which owns this command.</param>
-        /// <param name="commandType">The command type. It must implement <see cref="ISimpleCommand"/> or <see cref="ISimpleCommand{TOptions}"/>.</param>
-        /// <param name="attribute">The <see cref="SimpleCommandAttribute"/> of the command type.</param>
-        /// <exception cref="InvalidOperationException">The command type is not a valid command.</exception>
+        /// <param name="parser">The parser that owns the command. The command is not added to it.</param>
+        /// <param name="commandType">The command class. It must implement <see cref="ISimpleCommand"/> or <see cref="ISimpleCommand{TOptions}"/>.</param>
+        /// <param name="attribute">The attribute that contains the name and the settings of the command.</param>
+        /// <exception cref="InvalidOperationException">The class is not a valid command.</exception>
         [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
         public Command(SimpleParser parser, Type commandType, SimpleCommandAttribute attribute)
             : this(parser, SimpleCommandRegistration.FromReflection(commandType), attribute)
@@ -147,10 +189,10 @@ public class SimpleParser : ISimpleParser
         }
 
         /// <summary>
-        /// Executes the command with the options and the remaining arguments of the last parse.
+        /// Runs the command with the options and arguments of the latest parse. Usually, call <see cref="SimpleParser.Execute"/>, which also writes help and errors.
         /// </summary>
-        /// <param name="cancellationToken">A token used to cancel the command execution.</param>
-        /// <returns>A task that represents the command execution.</returns>
+        /// <param name="cancellationToken">The token passed to the command.</param>
+        /// <returns>A task that completes when the command has finished.</returns>
         public Task Execute(CancellationToken cancellationToken)
         {
             var args = this.OptionSet.RemainingArguments ?? [];
@@ -158,61 +200,61 @@ public class SimpleParser : ISimpleParser
         }
 
         /// <summary>
-        /// Gets the parser which owns this command.
+        /// Gets the parser that owns this command.
         /// </summary>
         public SimpleParser Parser { get; }
 
         /// <summary>
-        /// Gets the type of the command class.
+        /// Gets the command class.
         /// </summary>
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
         public Type CommandType => this.registration.CommandType;
 
         /// <summary>
-        /// Gets the implemented interface: <see cref="ISimpleCommand"/> or the generic definition of <see cref="ISimpleCommand{TOptions}"/>.
+        /// Gets the interface of the command: <see cref="ISimpleCommand"/>, or the generic type definition of <see cref="ISimpleCommand{TOptions}"/>.
         /// </summary>
         public Type CommandInterface => this.registration.CommandInterface;
 
         /// <summary>
-        /// Gets the type of the options class, or <see langword="null"/> if the command has no options.
+        /// Gets the options type, or <see langword="null"/> if the command has no options.
         /// </summary>
         public Type? OptionsType => this.registration.OptionsType;
 
         /// <summary>
-        /// Gets the name of the command.
+        /// Gets the command name.
         /// </summary>
         public string CommandName { get; }
 
         /// <summary>
-        /// Gets the explicit or generated alias, or <see cref="string.Empty"/> if none was registered.
+        /// Gets the alias, or an empty string if there is none. It can be generated (see <see cref="SimpleParserOptions.GenerateAliases"/>).
         /// </summary>
         public string Alias { get; internal set; }
 
         /// <summary>
-        /// Gets a value indicating whether this is the selected default command; false when a command name is required.
+        /// Gets a value indicating whether this is the default command of the parser.
         /// </summary>
         public bool IsDefault { get; internal set; }
 
         /// <summary>
-        /// Gets or sets the description shown in a help message.
+        /// Gets or sets the description shown in help.
         /// </summary>
         public string Description { get; set; }
 
         /// <summary>
-        /// Gets a value indicating whether this command is a command group (it accepts unknown option names and forwards help to its own parser).
+        /// Gets a value indicating whether the command passes its arguments to child commands (see <see cref="SimpleCommandAttribute.IsCommandGroup"/>).
         /// </summary>
         public bool IsCommandGroup { get; }
 
         /// <summary>
-        /// Gets the options of this command.
+        /// Gets the options of the command, which contain the result of the latest parse.
         /// </summary>
         public OptionSet OptionSet { get; }
 
         /// <summary>
-        /// Gets the cached command instance, resolving it from the service provider or its parameterless constructor on first access.
+        /// Gets the command object. It is created on first access, and then reused by this parser.
         /// </summary>
-        /// <remarks>The instance is reused by this parser, including when its DI registration is transient.</remarks>
-        /// <exception cref="InvalidOperationException">The provider does not resolve the command and no parameterless constructor is available.</exception>
+        /// <remarks>The object comes from <see cref="SimpleParserOptions.ServiceProvider"/>, or from the public parameterless constructor if the provider is null or does not return it.</remarks>
+        /// <exception cref="InvalidOperationException">The service provider does not return the command, and there is no public parameterless constructor.</exception>
         public object CommandInstance => this.commandInstance ??=
             this.Parser.ParserOptions.ServiceProvider?.GetService(this.CommandType) ??
             this.registration.CreateInstance() ??
@@ -234,8 +276,9 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Holds an options type's members, parsed instance, and remaining arguments.
+    /// Contains the options of a command or of a nested options type, and the result of the latest parse.
     /// </summary>
+    /// <remarks>Get it from <see cref="Command.OptionSet"/> or <see cref="Option.NestedOptionSet"/>.</remarks>
     public class OptionSet
     {
         /// <summary>
@@ -315,21 +358,17 @@ public class SimpleParser : ISimpleParser
         }
 
         /// <summary>
-        /// Parses the arguments and sets the values of <see cref="Instance"/>.<br/>
-        /// Arguments which are not consumed as an option are stored in <see cref="RemainingArguments"/>.
+        /// Parses raw tokens and updates <see cref="Instance"/>. This is a low-level method; usually, call <see cref="SimpleParser.Parse(string)"/> or <see cref="SimpleParser.Parse(string[])"/>.
         /// </summary>
-        /// <param name="args">Raw tokens, such as those returned by <see cref="SimpleParserHelper.SplitArguments"/>.</param>
-        /// <param name="startIndex">The index at which parsing starts, from zero through the array length.</param>
+        /// <param name="args">Raw tokens, such as the result of <see cref="SimpleParserHelper.SplitArguments"/>. Enclosing quotes are removed from the values.</param>
+        /// <param name="startIndex">The index of the first token to parse, from zero to the length of the array.</param>
         /// <param name="acceptUnknownOptionName">
-        /// <see langword="true"/> to ignore an unknown option name even when <see cref="SimpleParserOptions.RejectUnknownOptionNames"/> is enabled.
+        /// <see langword="true"/> to accept unknown option names even if <see cref="SimpleParserOptions.RejectUnknownOptionNames"/> is <see langword="true"/>.
         /// </param>
-        /// <returns><see langword="true"/> if the arguments are successfully parsed.</returns>
-        /// <remarks>
-        /// Normalizes token values and updates the existing options instance; unspecified values are retained.
-        /// For already processed arguments, use <see cref="SimpleParser.Parse(string[])"/> instead.
-        /// </remarks>
+        /// <returns><see langword="true"/> if the tokens are valid; otherwise, <see langword="false"/>.</returns>
+        /// <remarks>The current object is updated: omitted options keep their values, but required options must be supplied again.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is outside the array bounds.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is negative or greater than the length of the array.</exception>
         public bool Parse(string[] args, int startIndex, bool acceptUnknownOptionName)
         {
             ArgumentNullException.ThrowIfNull(args);
@@ -513,43 +552,44 @@ public class SimpleParser : ISimpleParser
         }
 
         /// <summary>
-        /// Gets the type of the options class, or <see langword="null"/> if the command has no options.
+        /// Gets the options type, or <see langword="null"/> if the command has no options.
         /// </summary>
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)]
         public Type? OptionsType { get; }
 
         /// <summary>
-        /// Gets the Tinyhand type identifier used for serialization and reconstruction.
+        /// Gets the identifier of the options type in Tinyhand, or zero if there is no options type.
         /// </summary>
         public uint OptionsTypeIdentifier => this.OptionsType is null ? 0 : TinyhandOptions.GetTypeIdentifier(this.OptionsType);
 
         /// <summary>
-        /// Gets options in base-to-derived reflection order, with overrides replacing their base member.
+        /// Gets the options in declaration order: base types first, and properties before fields.
         /// </summary>
         public List<Option> Options { get; }
 
         /// <summary>
-        /// Gets the options keyed by their long name (case insensitive).
+        /// Gets the options by long name. Case is ignored.
         /// </summary>
         public Dictionary<string, Option> LongNameToOption { get; }
 
         /// <summary>
-        /// Gets the options keyed by their short name (case insensitive).
+        /// Gets the options by short name. Case is ignored.
         /// </summary>
         public Dictionary<string, Option> ShortNameToOption { get; }
 
         /// <summary>
-        /// Gets the parsed instance, creating it on first access, or null if no options type or instance is available.
+        /// Gets the options object of the latest parse, or <see langword="null"/> if the command has no options.
         /// </summary>
+        /// <remarks>Cast it to the options type: <c>(GreetOptions)command.OptionSet.Instance!</c>. Before the first parse, it contains the default values.</remarks>
         public object? Instance => this.instance ??= this.CreateInstance();
 
         /// <summary>
-        /// Gets a separate cached instance for help defaults, or null if no options type or instance is available.
+        /// Gets a separate options object that contains the default values, or <see langword="null"/> if the command has no options. Help uses it.
         /// </summary>
         public object? DefaultInstance => this.defaultInstance ??= this.CreateInstance();
 
         /// <summary>
-        /// Gets the unconsumed arguments, or <see langword="null"/> before parsing or after the latest parse fails.
+        /// Gets the arguments that were not used as options, in input order. It is <see langword="null"/> before the first parse and after an error.
         /// </summary>
         public string[]? RemainingArguments { get; private set; }
 
@@ -827,8 +867,11 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Describes an option's target member, value conversion, and help metadata.
+    /// Represents an option: its names, its member, and its help text.
     /// </summary>
+    /// <remarks>
+    /// Get it from <see cref="TryGetOption"/> or <see cref="OptionSet.Options"/>. To change help at run time, set <see cref="Description"/> and <see cref="DefaultValueText"/>.
+    /// </remarks>
     public class Option
     {
         /// <summary>
@@ -866,15 +909,13 @@ public class SimpleParser : ISimpleParser
         }
 
         /// <summary>
-        /// Normalizes a raw argument, converts it, and assigns it to the specified options instance.
+        /// Converts a raw value and assigns it to the member of an options object. This is a low-level method; usually, call <see cref="SimpleParser.Parse(string)"/> or <see cref="SimpleParser.Parse(string[])"/>.
         /// </summary>
-        /// <param name="argument">The raw value, including any enclosing quotes or delimiter.</param>
-        /// <param name="instance">The instance of the options class to set the value on.</param>
-        /// <param name="acceptUnknownOptionName">
-        /// <see langword="true"/> to ignore an unknown option name while parsing a nested options class.
-        /// </param>
-        /// <returns><see langword="true"/> if the value is assigned; false if the instance is null or conversion fails.</returns>
-        /// <remarks>This low-level call does not update <see cref="IsValueSet"/>. Member-access exceptions propagate to the caller.</remarks>
+        /// <param name="argument">The raw value. Enclosing quotes are removed.</param>
+        /// <param name="instance">The options object to update.</param>
+        /// <param name="acceptUnknownOptionName"><see langword="true"/> to accept unknown option names in the value of a nested options type.</param>
+        /// <returns><see langword="true"/> if the value was assigned; <see langword="false"/> if it cannot be converted or <paramref name="instance"/> is null.</returns>
+        /// <remarks>This method does not change <see cref="IsValueSet"/>. Exceptions from a property setter are passed on.</remarks>
         public bool Parse(string argument, object? instance, bool acceptUnknownOptionName)
             => this.ParseCore(argument, argument, instance, acceptUnknownOptionName, true);
 
@@ -922,71 +963,69 @@ public class SimpleParser : ISimpleParser
         internal void SetValue(object instance, object value) => this.member.SetValue(instance, value);
 
         /// <summary>
-        /// Gets the property this option maps to, or <see langword="null"/> if it maps to a field.
+        /// Gets the property of this option, or <see langword="null"/> if the member is a field.
         /// </summary>
         public PropertyInfo? PropertyInfo => this.member.Property;
 
         /// <summary>
-        /// Gets the field this option maps to (the backing field when <see cref="PropertyInfo"/> is an auto-property),
-        /// or <see langword="null"/> if there is none.
+        /// Gets the field of this option. For an auto-property, this is its backing field; for other properties, it is <see langword="null"/>.
         /// </summary>
         public FieldInfo? FieldInfo => this.member.Field;
 
         /// <summary>
-        /// Gets the long option name.
+        /// Gets the long option name without hyphens.
         /// </summary>
         public string LongName { get; }
 
         /// <summary>
-        /// Gets the short option name, or <see langword="null"/> if there is none.
+        /// Gets the short option name without hyphens, or <see langword="null"/> if there is none.
         /// </summary>
         public string? ShortName { get; }
 
         /// <summary>
-        /// Gets or sets the description shown in a help message.
+        /// Gets or sets the description shown in help.
         /// </summary>
         public string Description { get; set; }
 
         /// <summary>
-        /// Gets or sets help-only default text; this does not change the parsed value.
+        /// Gets or sets the default value shown in help. If it is <see langword="null"/>, help shows the initial value of the member.
         /// </summary>
-        /// <remarks>Null uses the member's default value for optional options. Required options display this text as a hint.</remarks>
+        /// <remarks>This text does not set the value of the option. For a required option, help shows it as a hint.</remarks>
         public string? DefaultValueText { get; set; }
 
         /// <summary>
-        /// Gets the name and type of this option as shown in a help message (for example, <c>-count, -c &lt;Int32&gt;</c>).
+        /// Gets the names and the type as shown in help, such as <c>-count, -c &lt;Int32&gt;</c>.
         /// </summary>
         public string OptionText => this.optionText ??= this.CreateOptionText();
 
         /// <summary>
-        /// Gets a value indicating whether a value is required for this option.
+        /// Gets a value indicating whether a value must be supplied (see <see cref="SimpleOptionAttribute.IsRequired"/>).
         /// </summary>
         public bool IsRequired { get; }
 
         /// <summary>
-        /// Gets a value indicating whether the value is read from the environment variable
-        /// named after <see cref="ShortName"/> or <see cref="LongName"/> when no input value was successfully parsed.
+        /// Gets a value indicating whether an omitted option is read from an environment variable (see <see cref="SimpleOptionAttribute.ReadFromEnvironment"/>).
         /// </summary>
-        /// <remarks>The short name takes precedence. An invalid input value still causes command parsing to fail.</remarks>
         public bool ReadFromEnvironment { get; }
 
         /// <summary>
-        /// Gets how raw argument values are normalized; pre-split array values are kept verbatim.
+        /// Gets how newlines and escaped quotes in the value are processed (see <see cref="SimpleOptionAttribute.ArgumentProcessing"/>).
         /// </summary>
         public ArgumentProcessing ArgumentProcessing { get; }
 
         /// <summary>
-        /// Gets a value indicating whether parsing supplied a value or retained a nested options instance.
+        /// Gets a value indicating whether the latest parse supplied a value, from the input or from an environment variable.
         /// </summary>
+        /// <remarks>For a nested options type, this is also <see langword="true"/> if the option was omitted, because its default object is used.</remarks>
         public bool IsValueSet { get; internal set; }
 
         /// <summary>
-        /// Gets the declared type of the field or property (<see cref="Nullable{T}"/> included).
+        /// Gets the type of the field or property. For a nullable type, this is the nullable type itself.
         /// </summary>
         public Type DeclaredType => this.member.DeclaredType;
 
         /// <summary>
-        /// Gets the nested option set for a nonscalar option; otherwise, <see langword="null"/>.
+        /// Gets the nested options, or <see langword="null"/> if the type of this option is not a nested options type.
         /// </summary>
         public OptionSet? NestedOptionSet { get; }
 
@@ -1048,15 +1087,17 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="SimpleParser"/> class using runtime command discovery.
+    /// Initializes a new instance of the <see cref="SimpleParser"/> class using runtime reflection. For trimming and NativeAOT, use <see cref="SimpleParserBuilder"/>.
     /// </summary>
-    /// <param name="commandTypes">The command types. Each must have a <see cref="SimpleCommandAttribute"/>.</param>
-    /// <param name="parserOptions">The parser options. Use <see langword="null"/> for <see cref="SimpleParserOptions.Standard"/>.</param>
-    /// <exception cref="InvalidOperationException">A command type is not valid, or a command name or alias is duplicated.</exception>
-    /// <remarks>
-    /// The first command marked as default or with an empty name is selected; otherwise, the first registered command is used.
-    /// <see cref="SimpleParserOptions.RequireCommandName"/> disables the default. Use <see cref="SimpleParserBuilder"/> for trimming or NativeAOT.
-    /// </remarks>
+    /// <param name="commandTypes">
+    /// The command classes. The first one becomes the default command, unless another one is marked with <see cref="SimpleCommandAttribute.IsDefault"/>.
+    /// Nested options types do not need to be registered.
+    /// </param>
+    /// <param name="parserOptions">The settings, or null for <see cref="SimpleParserOptions.Standard"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="commandTypes"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A declaration is invalid. For example, a class is not a command, a name is used twice, or a type has no public parameterless constructor.
+    /// </exception>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public SimpleParser(IEnumerable<Type> commandTypes, SimpleParserOptions? parserOptions = null)
         : this(SimpleCommandRegistration.FromReflection(commandTypes), parserOptions, PreservedType.FromReflection)
@@ -1136,14 +1177,15 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Parses the arguments and executes the specified command asynchronously.<br/>
-    /// A help or version message is displayed instead when it is requested or the arguments are invalid.
+    /// Creates a parser using runtime reflection, parses a command-line string, and runs the command, or writes help, errors, or the version.
     /// </summary>
-    /// <param name="commandTypes">The command types. Each must have a <see cref="SimpleCommandAttribute"/>.</param>
-    /// <param name="commandLine">The command line specifying the command and its options.</param>
-    /// <param name="parserOptions">The parser options. Use <see langword="null"/> for <see cref="SimpleParserOptions.Standard"/>.</param>
-    /// <param name="cancellationToken">A token used to cancel the command execution.</param>
-    /// <returns>A task that represents the command execution.</returns>
+    /// <param name="commandTypes">The command classes. The first one becomes the default command, unless another one is marked with <see cref="SimpleCommandAttribute.IsDefault"/>.</param>
+    /// <param name="commandLine">The command line. See <see cref="Parse(string)"/> for the rules.</param>
+    /// <param name="parserOptions">The settings, or null for <see cref="SimpleParserOptions.Standard"/>.</param>
+    /// <param name="cancellationToken">The token passed to the command.</param>
+    /// <returns>A task that completes when the command has finished.</returns>
+    /// <remarks>For trimming and NativeAOT, or to use a parser more than once, use <see cref="SimpleParserBuilder"/>.</remarks>
+    /// <exception cref="InvalidOperationException">A declaration is invalid.</exception>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public static Task ParseAndExecute(IEnumerable<Type> commandTypes, string commandLine, SimpleParserOptions? parserOptions = null, CancellationToken cancellationToken = default)
     {
@@ -1153,14 +1195,16 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Parses the arguments and executes the specified command asynchronously.<br/>
-    /// Each array element is one argument; spaces, empty values and literal quotes are preserved.
+    /// Creates a parser using runtime reflection, parses an array of arguments, and runs the command, or writes help, errors, or the version.
     /// </summary>
-    /// <param name="commandTypes">The command types. Each must have a <see cref="SimpleCommandAttribute"/>.</param>
-    /// <param name="args">The arguments specifying the command and its options.</param>
-    /// <param name="parserOptions">The parser options. Use <see langword="null"/> for <see cref="SimpleParserOptions.Standard"/>.</param>
-    /// <param name="cancellationToken">A token used to cancel the command execution.</param>
-    /// <returns>A task that represents the command execution.</returns>
+    /// <param name="commandTypes">The command classes. The first one becomes the default command, unless another one is marked with <see cref="SimpleCommandAttribute.IsDefault"/>.</param>
+    /// <param name="args">The arguments, such as the <c>args</c> of <c>Main</c>. See <see cref="Parse(string[])"/> for the rules.</param>
+    /// <param name="parserOptions">The settings, or null for <see cref="SimpleParserOptions.Standard"/>.</param>
+    /// <param name="cancellationToken">The token passed to the command.</param>
+    /// <returns>A task that completes when the command has finished.</returns>
+    /// <remarks>For trimming and NativeAOT, or to use a parser more than once, use <see cref="SimpleParserBuilder"/>.</remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">A declaration is invalid.</exception>
     [RequiresUnreferencedCode(PreservedType.ReflectionWarning)]
     public static Task ParseAndExecute(IEnumerable<Type> commandTypes, string[] args, SimpleParserOptions? parserOptions = null, CancellationToken cancellationToken = default)
     {
@@ -1170,12 +1214,21 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Parses the arguments and stores the result in <see cref="CurrentCommand"/>.<br/>
-    /// Each array element is one argument; spaces, empty values and literal quotes are preserved.
+    /// Parses an array of arguments, such as the <c>args</c> of <c>Main</c>, and stores the result.
     /// </summary>
-    /// <param name="args">The arguments specifying the command and its options.</param>
-    /// <returns><see langword="true"/> for a valid command, help, or version request; otherwise, <see langword="false"/>.</returns>
-    /// <remarks>Clears the previous result. A standalone <c>|</c> ends parsing; recognized options still require a value.</remarks>
+    /// <param name="args">The arguments. Each element is one argument, and its value is not changed.</param>
+    /// <returns><see langword="true"/> for a command, help, or version request; <see langword="false"/> if the arguments are invalid.</returns>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item><description>Call <see cref="Execute"/> next, also after <see langword="false"/>. It runs the command, or writes help, errors, or the version.</description></item>
+    /// <item><description>The first argument selects a command by name or alias. If it matches none, the default command is used, and the argument is read as an option or a value.</description></item>
+    /// <item><description><c>-name value</c> or <c>--name value</c> sets an option. <c>--name=value</c> and options without a value are not supported.</description></item>
+    /// <item><description>An argument that starts with <c>-</c> is an option name, unless the next character is a digit or <c>.</c>.</description></item>
+    /// <item><description>A value without an option name is assigned to the first required option that is not set yet. Other arguments are passed to the command in <c>args</c>.</description></item>
+    /// <item><description>An argument that is only <c>|</c> ends the command, and the rest is ignored.</description></item>
+    /// </list>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
     public bool Parse(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
@@ -1185,12 +1238,21 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Parses the arguments and stores the result in <see cref="CurrentCommand"/>.<br/>
-    /// When help or version is requested, <see cref="HelpCommandName"/> or <see cref="IsVersionRequested"/> is set instead.
+    /// Parses a command-line string and stores the result.
     /// </summary>
-    /// <param name="commandLine">The command line specifying the command and its options.</param>
-    /// <returns><see langword="true"/> for a valid command, help, or version request; otherwise, <see langword="false"/>.</returns>
-    /// <remarks>Clears the previous result. Conversion errors request help; user constructors or property accessors may throw.</remarks>
+    /// <param name="commandLine">The command line. An empty string runs the default command.</param>
+    /// <returns><see langword="true"/> for a command, help, or version request; <see langword="false"/> if the command line is invalid.</returns>
+    /// <remarks>
+    /// The string is split into arguments, and then the rules of <see cref="Parse(string[])"/> apply.
+    /// <list type="bullet">
+    /// <item><description>Whitespace and commas separate arguments.</description></item>
+    /// <item><description><c>"a b"</c> and <c>'a b'</c> are one value, which can start with <c>-</c>. Write <c>\"</c> or <c>\'</c> for a quote in it. Do not end it with a backslash.</description></item>
+    /// <item><description><c>"""a "b" c"""</c> is one value that can contain quotes (see <see cref="SimpleParserOptions.ArgumentDelimiter"/>).</description></item>
+    /// <item><description><c>{...}</c> is one value with nested options.</description></item>
+    /// <item><description><c>|</c> ends the command, and the rest is ignored. To run several commands, use <see cref="SimpleParserHelper.SplitCommandLines"/>.</description></item>
+    /// </list>
+    /// Do not join the <c>args</c> of <c>Main</c> into a string, because values that contain spaces would be split. Use <see cref="Parse(string[])"/>.
+    /// </remarks>
     public bool Parse(string commandLine)
     {
         this.originalCommandLine = commandLine ?? string.Empty;
@@ -1208,11 +1270,11 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Executes the latest parsed command or writes the requested help, error, or version output.
+    /// Runs the command of the latest parse, or writes the requested help or version, or the errors and help after invalid input.
     /// </summary>
-    /// <param name="cancellationToken">The token forwarded to the command; the command is responsible for observing it.</param>
-    /// <returns>A task that represents the command execution.</returns>
-    /// <remarks>Does nothing before the first parse. The stored result is not consumed, so repeated calls execute it again.</remarks>
+    /// <param name="cancellationToken">The token passed to the command. The command is responsible for checking it.</param>
+    /// <returns>A task that completes when the command has finished. Its exceptions are passed on.</returns>
+    /// <remarks>Before the first parse, this method does nothing. If it is called again, the command runs again.</remarks>
     public Task Execute(CancellationToken cancellationToken = default)
     {
         if (this.HelpCommandName != null)
@@ -1232,11 +1294,11 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Parses a command line, then executes the command or writes help, errors, or version output.
+    /// Parses a command-line string, and then runs the command, or writes help, errors, or the version.
     /// </summary>
-    /// <param name="commandLine">The command line specifying the command and its options.</param>
-    /// <param name="cancellationToken">A token used to cancel the command execution.</param>
-    /// <returns>A task that represents the command execution.</returns>
+    /// <param name="commandLine">The command line. See <see cref="Parse(string)"/> for the rules.</param>
+    /// <param name="cancellationToken">The token passed to the command. The command is responsible for checking it.</param>
+    /// <returns>A task that completes when the command has finished. It does not show whether the input was valid.</returns>
     public Task ParseAndExecute(string commandLine, CancellationToken cancellationToken = default)
     {
         this.Parse(commandLine);
@@ -1244,12 +1306,13 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Parses the arguments and executes the specified command asynchronously.<br/>
-    /// Each array element is one argument; spaces, empty values and literal quotes are preserved.
+    /// Parses an array of arguments, such as the <c>args</c> of <c>Main</c>, and then runs the command, or writes help, errors, or the version.
     /// </summary>
-    /// <param name="args">The arguments specifying the command and its options.</param>
-    /// <param name="cancellationToken">A token used to cancel the command execution.</param>
-    /// <returns>A task that represents the command execution.</returns>
+    /// <param name="args">The arguments. See <see cref="Parse(string[])"/> for the rules.</param>
+    /// <param name="cancellationToken">The token passed to the command. The command is responsible for checking it.</param>
+    /// <returns>A task that completes when the command has finished. It does not show whether the input was valid.</returns>
+    /// <remarks>To set the exit code for invalid input, call <see cref="Parse(string[])"/> and <see cref="Execute"/> separately.</remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
     public Task ParseAndExecute(string[] args, CancellationToken cancellationToken = default)
     {
         this.Parse(args);
@@ -1257,26 +1320,29 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Looks up a registered command by its full name; aliases are not searched.
+    /// Finds a command by its name. To find it by its alias, use <see cref="AliasToCommand"/>.
     /// </summary>
-    /// <param name="commandName">The name of the command to retrieve (case insensitive).</param>
-    /// <param name="command">When this method returns, contains the command associated with the specified name, if it is found; otherwise, <see langword="null"/>.</param>
-    /// <returns><see langword="true"/> if the command is found; otherwise, <see langword="false"/>.</returns>
+    /// <param name="commandName">The command name. Case is ignored.</param>
+    /// <param name="command">The command, or <see langword="null"/> if it was not found.</param>
+    /// <returns><see langword="true"/> if the command was found; otherwise, <see langword="false"/>.</returns>
     public bool TryGetCommand(string commandName, [MaybeNullWhen(false)] out Command command)
         => this.NameToCommand.TryGetValue(commandName, out command);
 
     /// <summary>
-    /// Looks up an option by the full command name and long option name.
+    /// Finds an option of a command, for example to change its help text.
     /// </summary>
-    /// <param name="commandName">The name of the command to search for (case insensitive).</param>
-    /// <param name="longOptionName">The long name of the option to search for within the command (case insensitive).</param>
-    /// <param name="option">
-    /// When this method returns, contains the <see cref="Option"/> associated with the specified option name,
-    /// if the option is found; otherwise, <see langword="null"/>.
-    /// </param>
-    /// <returns>
-    /// <see langword="true"/> if the option is found; otherwise, <see langword="false"/>.
-    /// </returns>
+    /// <param name="commandName">The command name, not its alias. Case is ignored.</param>
+    /// <param name="longOptionName">The long option name without hyphens, not the short name. Case is ignored.</param>
+    /// <param name="option">The option, or <see langword="null"/> if it was not found.</param>
+    /// <returns><see langword="true"/> if the option was found; otherwise, <see langword="false"/>.</returns>
+    /// <example>
+    /// <code><![CDATA[
+    /// if (parser.TryGetOption("greet", "name", out var option))
+    /// {
+    ///     option.Description = "Name of the person.";
+    /// }
+    /// ]]></code>
+    /// </example>
     public bool TryGetOption(string commandName, string longOptionName, [MaybeNullWhen(false)] out Option option)
     {
         if (this.NameToCommand.TryGetValue(commandName, out var command))
@@ -1289,13 +1355,16 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Writes a help message, preceded by the error messages of the last parse if there are any.
+    /// Writes help now. The errors of the latest parse and the messages of <see cref="AddErrorMessage"/> are written first.
     /// </summary>
     /// <param name="commandName">
-    /// The name of the command to describe. Use <see cref="string.Empty"/> to target all commands,
-    /// or <see langword="null"/> to use <see cref="HelpCommandName"/>. An unknown name also targets all commands.
+    /// The command name. An empty string or an unknown name means all commands.
+    /// Null means the command in <see cref="HelpCommandName"/>, or all commands if there is none.
     /// </param>
-    /// <remarks>When output is suppressed, returns without formatting help or creating command and default-options instances.</remarks>
+    /// <remarks>
+    /// The output goes to <see cref="Console.Out"/>, or to the <see cref="IConsoleService"/> of the service provider.
+    /// Nothing is written if <see cref="SimpleParserOptions.SuppressConsoleOutput"/> is <see langword="true"/>.
+    /// </remarks>
     public void ShowHelp(string? commandName = null)
     {
         if (this.ParserOptions.SuppressConsoleOutput)
@@ -1362,9 +1431,9 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Writes the version of the entry assembly.
+    /// Writes the version of the entry assembly now, such as <c>1.2.3</c>.
     /// </summary>
-    /// <param name="prefix">An optional prefix displayed before the version string.</param>
+    /// <param name="prefix">Text to write before the version, such as the name of the application, or null.</param>
     public void ShowVersion(string? prefix = default)
     {
         if (this.ParserOptions.SuppressConsoleOutput)
@@ -1377,10 +1446,10 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Writes the command names in columns sized to the console width.<br/>
-    /// Alignment assumes single-width characters. Redirected output uses a width of 80 characters.
+    /// Writes the command names now, in alphabetical order and in columns that fit the width of the console.
     /// </summary>
-    /// <param name="maxColumnWidth">The maximum column width. Longer names are truncated; zero writes a blank line.</param>
+    /// <param name="maxColumnWidth">The maximum width of a column. Longer names are cut off. Zero writes an empty line.</param>
+    /// <remarks>If the output is redirected, the width is 80 characters.</remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxColumnWidth"/> is negative.</exception>
     public void ShowCommandList(int maxColumnWidth = 19)
     {
@@ -1482,14 +1551,14 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Gets the options of this parser.
+    /// Gets the settings of this parser.
     /// </summary>
     public SimpleParserOptions ParserOptions { get; }
 
     /// <summary>
-    /// Gets the latest raw command line, or array elements joined with spaces for diagnostics.
+    /// Gets the input of the latest parse as text, for messages. The elements of an array are joined with spaces.
     /// </summary>
-    /// <remarks>Array elements are joined on first access, then the array reference is released. Do not modify the array before that access.</remarks>
+    /// <remarks>Do not parse the joined text again, because values that contain spaces would be split. Do not change the array before this property is read or errors are written.</remarks>
     public string OriginalCommandLine
     {
         get
@@ -1505,53 +1574,57 @@ public class SimpleParser : ISimpleParser
     }
 
     /// <summary>
-    /// Gets the name of the command executed when the command name is not specified,
-    /// or <see langword="null"/> if no commands are registered or <see cref="SimpleParserOptions.RequireCommandName"/> is enabled.
+    /// Gets the name of the default command, or <see langword="null"/> if there is none (see <see cref="SimpleCommandAttribute.IsDefault"/>).
     /// </summary>
     public string? DefaultCommandName { get; }
 
     /// <summary>
-    /// Gets the command from the latest parse, or null before parsing, after an error, or for help and version requests.
+    /// Gets the command of the latest parse. It is <see langword="null"/> before the first parse, after an error, and for help and version requests.
     /// </summary>
     public Command? CurrentCommand { get; private set; }
 
     /// <summary>
-    /// Gets the name of the command for which a help message will be displayed
-    /// (<see cref="string.Empty"/> targets all commands, <see langword="null"/> means no help was requested).
+    /// Gets the name of the command whose help <see cref="Execute"/> writes, after a help request or an error.
     /// </summary>
+    /// <remarks>An empty string means all commands. <see langword="null"/> means that no help is written.</remarks>
     public string? HelpCommandName { get; private set; }
 
     /// <summary>
-    /// Gets a value indicating whether the version command is specified.
+    /// Gets a value indicating whether the latest parse requested the version.
     /// </summary>
     public bool IsVersionRequested { get; private set; }
 
     /// <summary>
-    /// Gets the registered commands keyed by their command name (case insensitive).
+    /// Gets the commands by name. Case is ignored.
     /// </summary>
     public Dictionary<string, Command> NameToCommand { get; private set; }
 
     /// <summary>
-    /// Gets the registered commands keyed by their alias (case insensitive).
+    /// Gets the commands by alias, including generated aliases. Case is ignored.
     /// </summary>
     public Dictionary<string, Command> AliasToCommand { get; private set; }
 
     /// <summary>
-    /// Adds an error message to be displayed by <see cref="ShowHelp(string?)"/>.
+    /// Adds an error message, which <see cref="ShowHelp"/> writes before the help text. The next parse removes it.
     /// </summary>
-    /// <param name="message">The error message.</param>
+    /// <param name="message">The message.</param>
+    /// <example>
+    /// <code><![CDATA[
+    /// parser.AddErrorMessage("The count must be positive.");
+    /// parser.ShowHelp("greet");
+    /// ]]></code>
+    /// </example>
     public void AddErrorMessage(string message) => this.ErrorMessage.Add(message);
 
     /// <summary>
-    /// Gets a value indicating whether an unregistered option name results in an error (see <see cref="SimpleParserOptions.RejectUnknownOptionNames"/>).
+    /// Gets a value indicating whether an unknown option name is an error (see <see cref="SimpleParserOptions.RejectUnknownOptionNames"/>).
     /// </summary>
     public bool RejectUnknownOptionNames => this.ParserOptions.RejectUnknownOptionNames;
 
     /// <summary>
-    /// Registers a nested option set so that its options are described once at the end of a help message.<br/>
-    /// The option set is ignored if another one of the same options type is already registered.
+    /// Adds a nested options type to the help text that is being created. The parser calls this method; applications do not need it.
     /// </summary>
-    /// <param name="optionSet">The nested option set.</param>
+    /// <param name="optionSet">The nested options. They are ignored if their type was already added.</param>
     public void AddOptionSetUsage(OptionSet optionSet)
     {
         foreach (var x in this.OptionSetUsage)

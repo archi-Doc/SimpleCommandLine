@@ -6,34 +6,71 @@ using System.Threading.Tasks;
 namespace SimpleCommandLine;
 
 /// <summary>
-/// Executes a command with typed options and remaining arguments.
+/// Defines a command with options.
 /// </summary>
-/// <typeparam name="TOptions">The options type with a public parameterless constructor.</typeparam>
-/// <remarks>Annotate the implementing class with <see cref="SimpleCommandAttribute"/>.</remarks>
+/// <typeparam name="TOptions">
+/// The options type: a class, record, or structure with a public parameterless constructor. Mark its members with <see cref="SimpleOptionAttribute"/>.
+/// Do not use <c>required</c> members or a positional record.
+/// </typeparam>
+/// <remarks>
+/// Add <see cref="SimpleCommandAttribute"/> to the class, and register it with <see cref="SimpleParserBuilder.AddCommand{TCommand, TOptions}()"/>.
+/// For a command without options, implement <see cref="ISimpleCommand"/> instead. Do not implement both.<br/>
+/// A parser creates the command object once and reuses it, so its fields keep their values between executions.
+/// </remarks>
+/// <example>
+/// <code><![CDATA[
+/// [SimpleCommand("greet", Description = "Print a greeting.")]
+/// public class GreetCommand : ISimpleCommand<GreetOptions>
+/// {
+///     public Task Execute(GreetOptions options, string[] args, CancellationToken cancellationToken)
+///     {
+///         Console.WriteLine($"Hello, {options.Name}!");
+///         return Task.CompletedTask;
+///     }
+/// }
+/// ]]></code>
+/// </example>
 public interface ISimpleCommand<TOptions>
     where TOptions : new()
 {
     /// <summary>
-    /// Called when the command is executed.
+    /// Runs the command.
     /// </summary>
-    /// <param name="options">The options parsed from the command line.</param>
-    /// <param name="args">The arguments which were not consumed as an option.</param>
-    /// <param name="cancellationToken">The caller's cancellation token, which the implementation should observe.</param>
-    /// <returns>A task that represents the command execution.</returns>
+    /// <param name="options">The options. This is a new object for each parse.</param>
+    /// <param name="args">The arguments that were not used as options, in input order. It is never null.</param>
+    /// <param name="cancellationToken">The token passed to the parser. The command is responsible for checking it.</param>
+    /// <returns>A task that completes when the command has finished. Its exceptions are passed on to the caller of the parser.</returns>
     Task Execute(TOptions options, string[] args, CancellationToken cancellationToken);
 }
 
 /// <summary>
-/// Executes a command without a typed options class.
+/// Defines a command without options.
 /// </summary>
-/// <remarks>Annotate the implementing class with <see cref="SimpleCommandAttribute"/>.</remarks>
+/// <remarks>
+/// Add <see cref="SimpleCommandAttribute"/> to the class, and register it with <see cref="SimpleParserBuilder.AddCommand{TCommand}()"/>.
+/// For a command with options, implement <see cref="ISimpleCommand{TOptions}"/> instead. Do not implement both.<br/>
+/// A parser creates the command object once and reuses it, so its fields keep their values between executions.
+/// </remarks>
+/// <example>
+/// <code><![CDATA[
+/// [SimpleCommand("list", Description = "List the items.")]
+/// public class ListCommand : ISimpleCommand
+/// {
+///     public Task Execute(string[] args, CancellationToken cancellationToken)
+///     {
+///         Console.WriteLine("item1, item2");
+///         return Task.CompletedTask;
+///     }
+/// }
+/// ]]></code>
+/// </example>
 public interface ISimpleCommand
 {
     /// <summary>
-    /// Called when the command is executed.
+    /// Runs the command.
     /// </summary>
-    /// <param name="args">The arguments which were not consumed as an option.</param>
-    /// <param name="cancellationToken">The caller's cancellation token, which the implementation should observe.</param>
-    /// <returns>A task that represents the command execution.</returns>
+    /// <param name="args">The arguments after the command name, in input order. It is never null.</param>
+    /// <param name="cancellationToken">The token passed to the parser. The command is responsible for checking it.</param>
+    /// <returns>A task that completes when the command has finished. Its exceptions are passed on to the caller of the parser.</returns>
     Task Execute(string[] args, CancellationToken cancellationToken);
 }

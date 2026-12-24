@@ -12,8 +12,11 @@ using Arc;
 namespace SimpleCommandLine;
 
 /// <summary>
-/// Splits, normalizes, and inspects command-line text and argument arrays.
+/// Provides methods for command-line text and argument arrays, such as splitting text and removing quotes.
 /// </summary>
+/// <remarks>
+/// These methods are not needed for normal parsing. Pass the input to <see cref="SimpleParser.Parse(string[])"/> or <see cref="SimpleParser.Parse(string)"/> as it is.
+/// </remarks>
 public static class SimpleParserHelper
 {
     #region FieldAndProperty
@@ -50,22 +53,25 @@ public static class SimpleParserHelper
     #endregion
 
     /// <summary>
-    /// Joins a collection of strings with space separators.
+    /// Joins strings with spaces.
     /// </summary>
-    /// <remarks>Does not quote or escape values; the result may not preserve argument boundaries when parsed again.</remarks>
-    /// <param name="values">The collection of strings to join.</param>
-    /// <returns>A single string containing all values joined with spaces.</returns>
+    /// <param name="values">The strings.</param>
+    /// <returns>The joined text.</returns>
+    /// <remarks>Values are not quoted, so a value that contains spaces is split when the text is parsed. To parse an array, use <see cref="SimpleParser.Parse(string[])"/>.</remarks>
     public static string JoinWithSpace(this IEnumerable<string> values)
     {
         return string.Join(' ', values);
     }
 
     /// <summary>
-    /// Trims whitespace and removes the surrounding braces or quotes from the input string.
+    /// Removes surrounding whitespace, and then enclosing braces or quotes.
     /// </summary>
-    /// <param name="input">The input string.</param>
-    /// <returns>The trimmed string, unwrapped if it is enclosed in braces or in unescaped quotes.</returns>
-    /// <remarks>Also trims whitespace inside braces and single or double quotes; triple-quoted content is preserved.</remarks>
+    /// <param name="input">The text.</param>
+    /// <returns>The text without the enclosing characters.</returns>
+    /// <remarks>
+    /// Whitespace directly inside the braces or quotes is also removed, but not inside triple quotes.
+    /// Quotes are removed by the rules of <see cref="TrimQuotes(string)"/>.
+    /// </remarks>
     public static string TrimQuotesAndBraces(this string input)
     {
         var span = TrimQuotesAndBraces(input.AsSpan());
@@ -73,11 +79,14 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Trims whitespace and removes the surrounding braces or quotes from the input span.
+    /// Removes surrounding whitespace, and then enclosing braces or quotes.
     /// </summary>
-    /// <param name="input">The input span.</param>
-    /// <returns>The trimmed span, unwrapped if it is enclosed in braces or in unescaped quotes.</returns>
-    /// <remarks>Also trims whitespace inside braces and single or double quotes; triple-quoted content is preserved.</remarks>
+    /// <param name="input">The text.</param>
+    /// <returns>The text without the enclosing characters.</returns>
+    /// <remarks>
+    /// Whitespace directly inside the braces or quotes is also removed, but not inside triple quotes.
+    /// Quotes are removed by the rules of <see cref="TrimQuotes(ReadOnlySpan{char})"/>.
+    /// </remarks>
     public static ReadOnlySpan<char> TrimQuotesAndBraces(this ReadOnlySpan<char> input)
     {
         var span = input.Trim();
@@ -95,12 +104,14 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Trims whitespace and removes the surrounding triple quotes, double quotes or single quotes from the input string.<br/>
-    /// Single or double quotes are kept if the content contains an unescaped quote of the same kind.
+    /// Removes surrounding whitespace, and then enclosing triple quotes, double quotes, or single quotes.
     /// </summary>
-    /// <param name="input">The input string.</param>
-    /// <returns>The trimmed and unquoted string.</returns>
-    /// <remarks>Whitespace inside single or double quotes is trimmed; triple-quoted content is preserved.</remarks>
+    /// <param name="input">The text.</param>
+    /// <returns>The text without the quotes.</returns>
+    /// <remarks>
+    /// Whitespace directly inside single or double quotes is also removed, but not inside triple quotes. Escaped quotes such as <c>\"</c> are not changed.<br/>
+    /// Quotes are kept if the text between them contains the same quote without a backslash, as in <c>"a" "b"</c>.
+    /// </remarks>
     public static string TrimQuotes(this string input)
     {
         var span = TrimQuotes(input.AsSpan());
@@ -108,12 +119,14 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Trims whitespace and removes the surrounding triple quotes, double quotes or single quotes from the input span.<br/>
-    /// Single or double quotes are kept if the content contains an unescaped quote of the same kind.
+    /// Removes surrounding whitespace, and then enclosing triple quotes, double quotes, or single quotes.
     /// </summary>
-    /// <param name="input">The input span.</param>
-    /// <returns>The trimmed and unquoted span.</returns>
-    /// <remarks>Whitespace inside single or double quotes is trimmed; triple-quoted content is preserved.</remarks>
+    /// <param name="input">The text.</param>
+    /// <returns>The text without the quotes.</returns>
+    /// <remarks>
+    /// Whitespace directly inside single or double quotes is also removed, but not inside triple quotes. Escaped quotes such as <c>\"</c> are not changed.<br/>
+    /// Quotes are kept if the text between them contains the same quote without a backslash, as in <c>"a" "b"</c>.
+    /// </remarks>
     public static ReadOnlySpan<char> TrimQuotes(this ReadOnlySpan<char> input)
     {
         var span = input.Trim();
@@ -146,10 +159,10 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Removes the surrounding double quotes from the text (whitespace is not trimmed).
+    /// Removes enclosing double quotes. Whitespace is kept.
     /// </summary>
-    /// <param name="text">The text to unwrap.</param>
-    /// <returns>The unwrapped text, the original text if it is not double-quoted, or <see langword="null"/> if the input is <see langword="null"/>.</returns>
+    /// <param name="text">The text, or null.</param>
+    /// <returns>The text without the quotes, or the same text if it is not enclosed in double quotes. For null, the result is <see langword="null"/>.</returns>
     public static string? UnwrapDoubleQuotes(string? text)
     {
         if (text is null)
@@ -168,10 +181,11 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Gets the first whitespace-delimited word without interpreting quotes, braces, or separators.
+    /// Gets the first word of a command line without parsing it.
     /// </summary>
     /// <param name="commandLine">The command line.</param>
-    /// <returns>The first word, or <see cref="string.Empty"/> if the input is blank or the word starts with <c>-</c>.</returns>
+    /// <returns>The first word, or an empty string if there is none or if it starts with <c>-</c>.</returns>
+    /// <remarks>Only whitespace separates words. Quotes, braces, commas, and <c>|</c> are read as normal characters.</remarks>
     public static string PeekCommandName(ReadOnlySpan<char> commandLine)
     {
         if (commandLine.Length == 0)
@@ -204,10 +218,10 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Gets the arguments of the current process (the executable path is removed).<br/>
-    /// The result is cached after the first call.
+    /// Gets the arguments of the current process as one string, without the executable path.
     /// </summary>
-    /// <returns>The arguments, or <see cref="string.Empty"/> if there is none.</returns>
+    /// <returns>The arguments, or an empty string if there are none.</returns>
+    /// <remarks>To parse the arguments of the application, use the <c>args</c> of <c>Main</c> with <see cref="SimpleParser.Parse(string[])"/> instead.</remarks>
     public static string GetCommandLineArguments()
     {
         return commandlineArguments is not null
@@ -216,10 +230,10 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Removes the leading executable path (quoted or whitespace-delimited) and trims the remaining arguments.
+    /// Removes the executable path from a command line.
     /// </summary>
-    /// <param name="commandLine">The command line (<see cref="Environment.CommandLine"/> style).</param>
-    /// <returns>The arguments, or <see cref="string.Empty"/> if there is none.</returns>
+    /// <param name="commandLine">A command line that starts with the executable path, such as <see cref="Environment.CommandLine"/>. A path that contains spaces must be in double quotes.</param>
+    /// <returns>The arguments, or an empty string if there are none.</returns>
     public static string ExtractArguments(string commandLine)
     {
         var span = commandLine.AsSpan().TrimStart();
@@ -249,11 +263,11 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Creates an alias from a command name by concatenating the initials of the hyphen-separated words<br/>
-    /// (for example, 'remove-file' becomes 'rf').
+    /// Creates an alias from the first characters of the words in a command name: <c>remove-file</c> becomes <c>rf</c>.
     /// </summary>
-    /// <param name="commandName">The command name.</param>
-    /// <returns>The alias.</returns>
+    /// <param name="commandName">The command name. Hyphens separate the words.</param>
+    /// <returns>The alias, or an empty string if there are no words.</returns>
+    /// <remarks><see cref="SimpleParserOptions.GenerateAliases"/> uses this method. This method does not check whether the alias is already used.</remarks>
     public static string CreateAliasFromCommandName(string commandName)
     {
         var span = commandName.AsSpan();
@@ -300,11 +314,12 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Appends an environment variable's value as one literal array element.
+    /// Appends the value of an environment variable to an argument array as one element.
     /// </summary>
-    /// <param name="args">The arguments to append to.</param>
+    /// <param name="args">The array. If the variable exists, it is replaced with a longer array.</param>
     /// <param name="variableName">The name of the environment variable.</param>
-    /// <returns>The variable's value, or <see cref="string.Empty"/> if it is unset or cannot be read.</returns>
+    /// <returns>The value of the variable, or an empty string if it does not exist.</returns>
+    /// <remarks>To read a single option from the environment, use <see cref="SimpleOptionAttribute.ReadFromEnvironment"/> instead.</remarks>
     public static string AppendEnvironmentVariable(ref string[] args, string variableName)
     {
         try
@@ -325,13 +340,12 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Appends the value of the specified environment variable to the command line, separated by a space.<br/>
-    /// The command line is left unchanged if the variable is not set.
+    /// Appends a space and the value of an environment variable to a command line.
     /// </summary>
-    /// <param name="commandLine">The command line to append to.</param>
+    /// <param name="commandLine">The command line. It is not changed if the variable does not exist.</param>
     /// <param name="variableName">The name of the environment variable.</param>
-    /// <returns>The variable's value, or <see cref="string.Empty"/> if it is unset or cannot be read.</returns>
-    /// <remarks>The appended text is not quoted or escaped and may contain multiple arguments.</remarks>
+    /// <returns>The value of the variable, or an empty string if it does not exist.</returns>
+    /// <remarks>The value is not quoted, so it can add several arguments, such as <c>-count 2 -name Ada</c>.</remarks>
     public static string AppendEnvironmentVariable(ref string commandLine, string variableName)
     {
         try
@@ -351,13 +365,26 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Removes the first matching option/value pair before a command separator and returns its value.
+    /// Gets the value of an option from an argument array, and removes the option and its value from the array.
     /// </summary>
-    /// <param name="args">The arguments.</param>
-    /// <param name="optionName">The option name, without the leading '-' (case insensitive).</param>
-    /// <param name="value">When this method returns, contains the value of the option; otherwise, <see cref="string.Empty"/>.</param>
-    /// <returns><see langword="true"/> if the option and its value are found.</returns>
-    /// <remarks>Accepts <c>-name</c>, <c>--name</c>, and negative numeric values. Does not normalize the returned value.</remarks>
+    /// <param name="args">The array. If the option is found, it is replaced with a shorter array.</param>
+    /// <param name="optionName">The option name without hyphens. Case is ignored.</param>
+    /// <param name="value">The value, or an empty string if the method returns <see langword="false"/>.</param>
+    /// <returns><see langword="true"/> if the option and its value were found; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// Use this method to read an option before the parser runs, such as the path of a settings file.
+    /// Only the first match is removed, and the search ends at an argument that is only <c>|</c>.
+    /// </remarks>
+    /// <example>
+    /// <code><![CDATA[
+    /// if (SimpleParserHelper.TryGetAndRemoveOptionValue(ref args, "settings", out var path))
+    /// {// "-settings path" is removed from args.
+    ///     Console.WriteLine(path);
+    /// }
+    ///
+    /// await parser.ParseAndExecute(args);
+    /// ]]></code>
+    /// </example>
     public static bool TryGetAndRemoveOptionValue(ref string[] args, string optionName, out string value)
     {
         value = string.Empty;
@@ -399,10 +426,10 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Removes the surrounding braces from the input string.
+    /// Removes enclosing braces. Whitespace is kept.
     /// </summary>
-    /// <param name="text">The input string.</param>
-    /// <returns>The string without the surrounding braces, or the original string if it is not enclosed in braces.</returns>
+    /// <param name="text">The text.</param>
+    /// <returns>The text without the braces, or the same text if it is not enclosed in braces.</returns>
     public static string UnwrapBraces(this string text)
     {
         if (text.Length >= 2 && text.StartsWith(SimpleParser.OpenBrace) && text.EndsWith(SimpleParser.CloseBrace))
@@ -414,19 +441,19 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Splits the input string at whitespace, discarding empty entries.<br/>
-    /// Quotes and braces are not taken into account (use <see cref="SplitArguments"/> to split a command line).
+    /// Splits text into words separated by whitespace.
     /// </summary>
-    /// <param name="text">The input string.</param>
-    /// <returns>An array of the separated strings.</returns>
+    /// <param name="text">The text.</param>
+    /// <returns>The words. Empty words are not included.</returns>
+    /// <remarks>Quotes and braces are read as normal characters. To split a command line, use <see cref="SplitArguments"/>.</remarks>
     public static string[] SplitAtWhitespace(this string text) => text.Split((char[])null!, StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>
-    /// Determines whether the text is an option name (starts with '-').<br/>
-    /// A negative number such as "-1" or "-.5" is a value, not an option name.
+    /// Determines whether the parser reads an argument as an option name.
     /// </summary>
-    /// <param name="text">The text to examine.</param>
-    /// <returns><see langword="true"/> if the text is an option name.</returns>
+    /// <param name="text">The argument.</param>
+    /// <returns><see langword="true"/> if the argument starts with <c>-</c>, unless the next character is a digit or <c>.</c>; otherwise, <see langword="false"/>.</returns>
+    /// <remarks><c>-name</c> and <c>--name</c> are option names. <c>-5</c> and <c>-.5</c> are values.</remarks>
     public static bool IsOptionName(this ReadOnlySpan<char> text)
     {
         if (text.IsEmpty || text[0] != SimpleParser.OptionPrefix)
@@ -444,12 +471,23 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Splits a command line at the separator <see cref="SimpleParser.CommandSeparator"/> ('|') into individual command lines.<br/>
-    /// A separator inside quotes, braces, or the configured delimiter is not treated as a separator.
+    /// Splits text at <c>|</c> into command lines. Use this to run several commands, because the parser reads only the first one.
     /// </summary>
-    /// <param name="commandLine">The command line.</param>
-    /// <param name="delimiter">The argument delimiter (<see cref="SimpleParser.DefaultArgumentDelimiter"/> if empty).</param>
-    /// <returns>Command lines with tokens joined by spaces; enclosing quotes and braces are retained. Empty segments are preserved; blank input returns an empty array.</returns>
+    /// <param name="commandLine">The text, such as <c>greet Ada | greet Grace</c>.</param>
+    /// <param name="delimiter">The delimiter for values that contain quotes. If it is omitted or empty, three double quotes are used.</param>
+    /// <returns>The command lines. Empty text gives an empty array.</returns>
+    /// <remarks>
+    /// A <c>|</c> inside quotes, braces, or delimiters does not split the text. The arguments of each command line are separated by one space, and keep their quotes and braces.<br/>
+    /// An empty part gives an empty string: <c>a||b</c> gives <c>a</c>, an empty string, and <c>b</c>. Parsing an empty string runs the default command, so skip it if you do not want that.
+    /// </remarks>
+    /// <example>
+    /// <code><![CDATA[
+    /// foreach (var line in "greet Ada | greet Grace".SplitCommandLines())
+    /// {
+    ///     await parser.ParseAndExecute(line);
+    /// }
+    /// ]]></code>
+    /// </example>
     public static string[] SplitCommandLines(this string commandLine, ReadOnlySpan<char> delimiter = default)
     {
         if (string.IsNullOrEmpty(commandLine))
@@ -497,13 +535,13 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Removes enclosing quotes or the configured delimiter, then processes newlines and escapes as requested.
+    /// Removes the enclosing quotes or delimiters of a value, and processes newlines and escaped quotes.
     /// </summary>
-    /// <param name="argument">The argument.</param>
-    /// <param name="parserOptions">The parser options which provide the argument delimiter.</param>
-    /// <param name="argumentProcessing">Specifies how newlines and escaped quotes are handled.</param>
-    /// <returns>The normalized argument (the original instance if nothing has changed).</returns>
-    /// <remarks><see cref="ArgumentProcessing.AsIs"/> preserves newlines and escapes, but still removes enclosing quotes or delimiters.</remarks>
+    /// <param name="argument">The value, such as an element of the result of <see cref="SplitArguments"/>.</param>
+    /// <param name="parserOptions">The settings that contain the <see cref="SimpleParserOptions.ArgumentDelimiter"/>.</param>
+    /// <param name="argumentProcessing">How newlines and escaped quotes are processed.</param>
+    /// <returns>The processed value.</returns>
+    /// <remarks>The parser does this automatically for each value in a command-line string.</remarks>
     public static string ProcessArgument(string argument, SimpleParserOptions parserOptions, ArgumentProcessing argumentProcessing)
     {
         var span = ProcessArgument(argument.AsSpan(), parserOptions, argumentProcessing, out var normalized);
@@ -511,11 +549,14 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Splits raw text at whitespace, commas, and command separators while honoring quotes, delimiters, and braces.
+    /// Splits a command line into arguments, by the rules of <see cref="SimpleParser.Parse(string)"/>.
     /// </summary>
     /// <param name="commandLine">The command line.</param>
-    /// <param name="delimiter">The argument delimiter (<see cref="SimpleParser.DefaultArgumentDelimiter"/> if empty).</param>
-    /// <returns>Raw tokens with quotes and braces retained; an unenclosed <c>|</c> is a separate token.</returns>
+    /// <param name="delimiter">The delimiter for values that contain quotes. If it is omitted or empty, three double quotes are used.</param>
+    /// <returns>The arguments with their quotes and braces. A <c>|</c> outside quotes and braces is a separate element.</returns>
+    /// <remarks>
+    /// Do not pass the result to <see cref="SimpleParser.Parse(string[])"/>, because that method does not remove quotes. Pass the command line to <see cref="SimpleParser.Parse(string)"/> instead.
+    /// </remarks>
     public static string[] SplitArguments(this ReadOnlySpan<char> commandLine, ReadOnlySpan<char> delimiter = default)
     {
         var ranges = new RangeList(stackalloc int[RangeList.InitialLength]);

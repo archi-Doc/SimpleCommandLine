@@ -8,31 +8,52 @@ using Microsoft.Extensions.DependencyInjection;
 namespace SimpleCommandLine;
 
 /// <summary>
-/// Shares command registration between Arc.Unit, dependency injection, and NativeAOT-compatible parsers.
+/// Registers commands in Arc.Unit, in dependency injection, and for the parser in one call, and creates parsers from a built unit.
 /// </summary>
-/// <remarks>Register commands during unit configuration; create parsers from the built unit or its shared <see cref="SimpleCommandRegistry"/>.</remarks>
+/// <remarks>
+/// <list type="bullet">
+/// <item><description>Register everything in <c>UnitBuilder.Configure</c>. Later registration throws <see cref="InvalidOperationException"/>.</description></item>
+/// <item><description>Use the generic methods of this class. <c>context.AddCommand(typeof(TCommand))</c> of Arc.Unit does not register the command for the parser.</description></item>
+/// <item><description><c>AddCommand</c> belongs to <c>CreateSimpleParser()</c>, <c>AddSubcommand</c> to <c>CreateSimpleSubcommandParser()</c>, and <c>GetSimpleCommandGroup&lt;TParentCommand&gt;()</c> to <c>CreateSimpleParser&lt;TParentCommand&gt;()</c>.</description></item>
+/// </list>
+/// </remarks>
+/// <example>
+/// <code><![CDATA[
+/// var builder = new UnitBuilder().Configure(context =>
+/// {
+///     context.AddCommand<GreetCommand, GreetOptions>(); // greet
+///     context.AddCommand<DbCommand>(); // db (derived from SimpleCommandGroup<DbCommand>)
+///     context.GetSimpleCommandGroup<DbCommand>().AddCommand<DbListCommand>(); // db list
+/// });
+///
+/// var unit = builder.Build();
+/// await unit.Context.CreateSimpleParser().ParseAndExecute(args);
+/// ]]></code>
+/// </example>
 public static class UnitCommandExtensions
 {
     /// <summary>
-    /// Registers a top-level command without options in Arc.Unit and the shared parser registry.
+    /// Registers a top-level command without options.
     /// </summary>
-    /// <typeparam name="TCommand">The command type.</typeparam>
-    /// <param name="context">The configuration context.</param>
-    /// <param name="lifetime">The DI service lifetime, used if the service is not already registered.</param>
-    /// <returns><see langword="true"/> if newly added to the top-level command list; otherwise, <see langword="false"/>.</returns>
+    /// <typeparam name="TCommand">The command class, marked with <see cref="SimpleCommandAttribute"/>. Its constructor can have services as parameters.</typeparam>
+    /// <param name="context">The context passed to <c>UnitBuilder.Configure</c>.</param>
+    /// <param name="lifetime">The service lifetime of the command. It is ignored if the command is already registered as a service.</param>
+    /// <returns><see langword="true"/> if the command was added; <see langword="false"/> if it was already in the list.</returns>
+    /// <exception cref="InvalidOperationException">Registration is complete, or the command is already registered with an options type.</exception>
     public static bool AddCommand<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand>(
         this IUnitConfigurationContext context, ServiceLifetime lifetime = ServiceLifetime.Scoped)
         where TCommand : ISimpleCommand
         => GetConfigurationGroup(context, false).AddCommand<TCommand>(lifetime);
 
     /// <summary>
-    /// Registers a top-level command and its root options metadata. Register nested options with AddOptionsType.
+    /// Registers a top-level command and its options type.
     /// </summary>
-    /// <typeparam name="TCommand">The command type.</typeparam>
-    /// <typeparam name="TOptions">The root options type.</typeparam>
-    /// <param name="context">The configuration context.</param>
-    /// <param name="lifetime">The DI service lifetime, used if the service is not already registered.</param>
-    /// <returns><see langword="true"/> if newly added to the top-level command list; otherwise, <see langword="false"/>.</returns>
+    /// <typeparam name="TCommand">The command class, marked with <see cref="SimpleCommandAttribute"/>. Its constructor can have services as parameters.</typeparam>
+    /// <typeparam name="TOptions">The options type of the command. Register its nested options types with <see cref="AddOptionsType{TOptions}"/>.</typeparam>
+    /// <param name="context">The context passed to <c>UnitBuilder.Configure</c>.</param>
+    /// <param name="lifetime">The service lifetime of the command. It is ignored if the command is already registered as a service.</param>
+    /// <returns><see langword="true"/> if the command was added; <see langword="false"/> if it was already in the list.</returns>
+    /// <exception cref="InvalidOperationException">Registration is complete, or the command is already registered without options or with a different options type.</exception>
     public static bool AddCommand<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TOptions>(
@@ -42,25 +63,33 @@ public static class UnitCommandExtensions
         => GetConfigurationGroup(context, false).AddCommand<TCommand, TOptions>(lifetime);
 
     /// <summary>
-    /// Registers a command without options in Arc.Unit's separate subcommand list and the shared parser registry.
+    /// Registers a command without options in the separate list of subcommands.
     /// </summary>
-    /// <typeparam name="TCommand">The command type.</typeparam>
-    /// <param name="context">The configuration context.</param>
-    /// <param name="lifetime">The DI service lifetime, used if the service is not already registered.</param>
-    /// <returns><see langword="true"/> if newly added to the subcommand list; otherwise, <see langword="false"/>.</returns>
+    /// <typeparam name="TCommand">The command class, marked with <see cref="SimpleCommandAttribute"/>. Its constructor can have services as parameters.</typeparam>
+    /// <param name="context">The context passed to <c>UnitBuilder.Configure</c>.</param>
+    /// <param name="lifetime">The service lifetime of the command. It is ignored if the command is already registered as a service.</param>
+    /// <returns><see langword="true"/> if the command was added; <see langword="false"/> if it was already in the list.</returns>
+    /// <remarks>
+    /// Only the parser from <see cref="CreateSimpleSubcommandParser"/> uses this list. For child commands such as <c>db list</c>, use <see cref="GetSimpleCommandGroup{TParentCommand}"/>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Registration is complete, or the command is already registered with an options type.</exception>
     public static bool AddSubcommand<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand>(
         this IUnitConfigurationContext context, ServiceLifetime lifetime = ServiceLifetime.Scoped)
         where TCommand : ISimpleCommand
         => GetConfigurationGroup(context, true).AddCommand<TCommand>(lifetime);
 
     /// <summary>
-    /// Registers a command and its root options in Arc.Unit's separate subcommand list and the shared parser registry.
+    /// Registers a command and its options type in the separate list of subcommands.
     /// </summary>
-    /// <typeparam name="TCommand">The command type.</typeparam>
-    /// <typeparam name="TOptions">The root options type.</typeparam>
-    /// <param name="context">The configuration context.</param>
-    /// <param name="lifetime">The DI service lifetime, used if the service is not already registered.</param>
-    /// <returns><see langword="true"/> if newly added to the subcommand list; otherwise, <see langword="false"/>.</returns>
+    /// <typeparam name="TCommand">The command class, marked with <see cref="SimpleCommandAttribute"/>. Its constructor can have services as parameters.</typeparam>
+    /// <typeparam name="TOptions">The options type of the command. Register its nested options types with <see cref="AddOptionsType{TOptions}"/>.</typeparam>
+    /// <param name="context">The context passed to <c>UnitBuilder.Configure</c>.</param>
+    /// <param name="lifetime">The service lifetime of the command. It is ignored if the command is already registered as a service.</param>
+    /// <returns><see langword="true"/> if the command was added; <see langword="false"/> if it was already in the list.</returns>
+    /// <remarks>
+    /// Only the parser from <see cref="CreateSimpleSubcommandParser"/> uses this list. For child commands such as <c>db list</c>, use <see cref="GetSimpleCommandGroup{TParentCommand}"/>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Registration is complete, or the command is already registered without options or with a different options type.</exception>
     public static bool AddSubcommand<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TOptions>(
@@ -70,11 +99,16 @@ public static class UnitCommandExtensions
         => GetConfigurationGroup(context, true).AddCommand<TCommand, TOptions>(lifetime);
 
     /// <summary>
-    /// Preserves a nested options type and its inherited and non-public members in the unit's registry.
+    /// Registers an options type that is used as the type of an option (nested options).
     /// </summary>
-    /// <typeparam name="TOptions">The options type.</typeparam>
-    /// <param name="context">The configuration context.</param>
-    /// <remarks>Registers parser metadata only; it does not add an options instance to DI.</remarks>
+    /// <typeparam name="TOptions">The nested options type.</typeparam>
+    /// <param name="context">The context passed to <c>UnitBuilder.Configure</c>.</param>
+    /// <remarks>
+    /// The options type of a command is registered by <c>AddCommand</c>. This method does not add a service to dependency injection.
+    /// For an example, see <see cref="SimpleParserBuilder.AddOptionsType{TOptions}"/>.<br/>
+    /// Do not use it for types such as <see cref="DateTime"/> or <see cref="Guid"/>. They cannot be converted, and their values would be lost without an error. Use a string option instead.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Registration is complete.</exception>
     public static void AddOptionsType<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TOptions>(this IUnitConfigurationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -82,12 +116,21 @@ public static class UnitCommandExtensions
     }
 
     /// <summary>
-    /// Gets a child group for combined Arc.Unit and parser registration.
+    /// Gets an object that registers the child commands of a command group.
     /// </summary>
-    /// <typeparam name="TParentCommand">The parent command type.</typeparam>
-    /// <param name="context">The configuration context.</param>
-    /// <returns>A builder for the parent's child commands.</returns>
-    /// <remarks>Register the parent separately with AddCommand or AddSubcommand to choose its command list.</remarks>
+    /// <typeparam name="TParentCommand">The class of the group, usually derived from <see cref="SimpleCommandGroup{TSelf}"/>.</typeparam>
+    /// <param name="context">The context passed to <c>UnitBuilder.Configure</c>.</param>
+    /// <returns>An object that registers child commands.</returns>
+    /// <remarks>
+    /// Register the group itself too: with <c>AddCommand</c> for a top-level group, or as a child of another group to nest them.
+    /// </remarks>
+    /// <example>
+    /// <code><![CDATA[
+    /// context.AddCommand<DbCommand>(); // db
+    /// context.GetSimpleCommandGroup<DbCommand>().AddCommand<DbListCommand>(); // db list
+    /// ]]></code>
+    /// </example>
+    /// <exception cref="InvalidOperationException">Registration is complete.</exception>
     [UnconditionalSuppressMessage("Trimming", "IL2087", Justification = "Arc.Unit GetCommandGroup uses the type only as a dictionary key; no additional members are accessed.")]
     public static SimpleCommandGroupBuilder GetSimpleCommandGroup<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TParentCommand>(this IUnitConfigurationContext context)
         where TParentCommand : ISimpleCommand
@@ -99,12 +142,18 @@ public static class UnitCommandExtensions
     }
 
     /// <summary>
-    /// Creates an independent parser for Arc.Unit's top-level command list using the shared registry.
+    /// Creates a parser for the top-level commands, which are registered with <c>AddCommand</c>.
     /// </summary>
-    /// <param name="context">The built unit context.</param>
-    /// <param name="parserOptions">Parser options. ServiceProvider defaults to the unit's provider; supply a scoped provider when needed.</param>
-    /// <returns>A new parser.</returns>
-    /// <exception cref="InvalidOperationException">The shared registry is missing, a type is unregistered, or a registration is invalid.</exception>
+    /// <param name="context">The context of the built unit: <c>unit.Context</c>.</param>
+    /// <param name="parserOptions">
+    /// The settings, or null for <see cref="SimpleParserOptions.Standard"/>.
+    /// If <see cref="SimpleParserOptions.ServiceProvider"/> is null, the service provider of the unit is used.
+    /// </param>
+    /// <returns>A new parser with its own state.</returns>
+    /// <remarks>
+    /// For scoped services, create a scope and pass <c>SimpleParserOptions.Standard with { ServiceProvider = scope.ServiceProvider }</c>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">A command or a nested options type was not registered with the generic methods of this class, or a declaration is invalid.</exception>
     public static SimpleParser CreateSimpleParser(this UnitContext context, SimpleParserOptions? parserOptions = null)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -112,14 +161,19 @@ public static class UnitCommandExtensions
     }
 
     /// <summary>
-    /// Creates an independent parser for the children of the specified command using the shared registry.
+    /// Creates a parser for the child commands of a command group.
     /// </summary>
-    /// <typeparam name="TParentCommand">The parent command type.</typeparam>
-    /// <param name="context">The built unit context.</param>
-    /// <param name="parserOptions">Parser options. ServiceProvider defaults to the unit's provider.</param>
-    /// <returns>A new parser for this group only.</returns>
-    /// <remarks>Uses standard parser options by default, not the defaults of <see cref="SimpleCommandGroup{TSelf}"/>.</remarks>
-    /// <exception cref="InvalidOperationException">The shared registry is missing, a type is unregistered, or a registration is invalid.</exception>
+    /// <typeparam name="TParentCommand">The class of the group.</typeparam>
+    /// <param name="context">The context of the built unit: <c>unit.Context</c>.</param>
+    /// <param name="parserOptions">
+    /// The settings, or null for <see cref="SimpleParserOptions.Standard"/>.
+    /// If <see cref="SimpleParserOptions.ServiceProvider"/> is null, the service provider of the unit is used.
+    /// </param>
+    /// <returns>A new parser with its own state.</returns>
+    /// <remarks>
+    /// A <see cref="SimpleCommandGroup{TSelf}"/> creates its parser itself. Use this method only to run child commands without the group.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">A command or a nested options type was not registered with the generic methods of this class, or a declaration is invalid.</exception>
     public static SimpleParser CreateSimpleParser<TParentCommand>(this UnitContext context, SimpleParserOptions? parserOptions = null)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -127,12 +181,15 @@ public static class UnitCommandExtensions
     }
 
     /// <summary>
-    /// Creates an independent parser for Arc.Unit's separate subcommand list using the shared registry.
+    /// Creates a parser for the separate list of subcommands, which are registered with <c>AddSubcommand</c>.
     /// </summary>
-    /// <param name="context">The built unit context.</param>
-    /// <param name="parserOptions">Parser options. ServiceProvider defaults to the unit's provider.</param>
-    /// <returns>A new parser.</returns>
-    /// <exception cref="InvalidOperationException">The shared registry is missing, a type is unregistered, or a registration is invalid.</exception>
+    /// <param name="context">The context of the built unit: <c>unit.Context</c>.</param>
+    /// <param name="parserOptions">
+    /// The settings, or null for <see cref="SimpleParserOptions.Standard"/>.
+    /// If <see cref="SimpleParserOptions.ServiceProvider"/> is null, the service provider of the unit is used.
+    /// </param>
+    /// <returns>A new parser with its own state.</returns>
+    /// <exception cref="InvalidOperationException">A command or a nested options type was not registered with the generic methods of this class, or a declaration is invalid.</exception>
     public static SimpleParser CreateSimpleSubcommandParser(this UnitContext context, SimpleParserOptions? parserOptions = null)
     {
         ArgumentNullException.ThrowIfNull(context);
