@@ -95,9 +95,9 @@ public sealed class SimpleParserBuilder
     /// <returns>This builder.</returns>
     /// <remarks>
     /// Call this method for every nested type, including types nested in other nested types. Otherwise, <see cref="Build(SimpleParserOptions)"/> throws an exception.<br/>
-    /// Do not call it for types such as <see cref="DateTime"/> or <see cref="Guid"/>. They cannot be converted, and their values would be lost without an error. Use a string option instead.<br/>
-    /// Arrays such as <c>int[]</c> and types marked with <c>[TinyhandObject]</c> also accept Tinyhand text, such as <c>-ids "{1, 2, 3}"</c>. Text that cannot be converted is not reported as an error.<br/>
-    /// Text in a nested option that does not belong to an option is ignored without an error: <c>-server example.com</c> gives the default values.
+    /// All text in the value must belong to an option of the nested type. Unknown option names and extra values are errors: <c>-server example.com</c> has no option name, and is only valid if the nested type has a required option.<br/>
+    /// Do not call it for types such as <see cref="DateTime"/> or <see cref="Guid"/>. Their values cannot be converted, so parsing fails. Use a string option instead.<br/>
+    /// Collections such as <c>List&lt;int&gt;</c> and types marked with <c>[TinyhandObject]</c> also accept Tinyhand text, such as <c>-ids "{1, 2, 3}"</c>. Comments in it are errors, but Tinyhand ignores unknown member names.
     /// </remarks>
     /// <example>
     /// <code><![CDATA[
@@ -149,7 +149,7 @@ public sealed class SimpleParserBuilder
     /// </param>
     /// <returns><see langword="true"/> if all required options have values; <see langword="false"/> if a value is missing or the object cannot be created.</returns>
     /// <remarks>
-    /// Unknown option names, extra values, and invalid values are ignored, and <see cref="SimpleParserOptions.Standard"/> is used.
+    /// Unknown option names, extra values, and invalid values are ignored, also in nested options, and <see cref="SimpleParserOptions.Standard"/> is used.
     /// To report such errors or to show help, use a command and <see cref="SimpleParser.Parse(string)"/>.<br/>
     /// If the method returns <see langword="false"/>, <paramref name="instanceToUpdate"/> may be partly updated.
     /// </remarks>
@@ -173,7 +173,7 @@ public sealed class SimpleParserBuilder
     /// </param>
     /// <returns><see langword="true"/> if all required options have values; <see langword="false"/> if a value is missing or the object cannot be created.</returns>
     /// <remarks>
-    /// Unknown option names, extra values, and invalid values are ignored, and <see cref="SimpleParserOptions.Standard"/> is used.
+    /// Unknown option names, extra values, and invalid values are ignored, also in nested options, and <see cref="SimpleParserOptions.Standard"/> is used.
     /// To report such errors or to show help, use a command and <see cref="SimpleParser.Parse(string[])"/>.<br/>
     /// If the method returns <see langword="false"/>, <paramref name="instanceToUpdate"/> may be partly updated.
     /// </remarks>

@@ -106,7 +106,7 @@ public static class UnitCommandExtensions
     /// <remarks>
     /// The options type of a command is registered by <c>AddCommand</c>. This method does not add a service to dependency injection.
     /// For an example, see <see cref="SimpleParserBuilder.AddOptionsType{TOptions}"/>.<br/>
-    /// Do not use it for types such as <see cref="DateTime"/> or <see cref="Guid"/>. They cannot be converted, and their values would be lost without an error. Use a string option instead.
+    /// Do not use it for types such as <see cref="DateTime"/> or <see cref="Guid"/>. Their values cannot be converted, so parsing fails. Use a string option instead.
     /// </remarks>
     /// <exception cref="InvalidOperationException">Registration is complete.</exception>
     public static void AddOptionsType<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TOptions>(this IUnitConfigurationContext context)
