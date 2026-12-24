@@ -441,7 +441,7 @@ public class TimeCommand(TimeProvider timeProvider) : ISimpleCommand
 ```
 
 - A parser requests each command once, even if it is registered as transient. It never disposes command objects; that is the task of the provider.
-- For scoped services, create a scope, set its `ServiceProvider`, and build a parser for that scope.
+- For scoped services, create a scope, set its `ServiceProvider`, and build a parser for that scope. Do not use the parser after the scope is disposed.
 - If the provider has an `Arc.Unit.IConsoleService`, the parser writes to it instead of `Console.Out`.
 
 ### Command Groups
@@ -526,6 +526,8 @@ Applications that use `SimpleParserBuilder` or the Arc.Unit extension methods ca
 dotnet publish -c Release -r win-x64 -p:PublishAot=true
 ```
 
+NativeAOT needs the native build tools of the platform. See the [prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/).
+
 The following members use runtime reflection instead of registration, and cause trimming warnings. Use them only in applications that are not trimmed: the constructor `SimpleParser(IEnumerable<Type>, ...)`, the static methods `SimpleParser.ParseAndExecute` and `SimpleParser.TryParseOptions`, and the `SimpleCommandGroup` constructor without a registry or builder.
 
 ```csharp
@@ -598,4 +600,15 @@ dotnet test --project xUnitTest/xUnitTest.csproj -c Release
 dotnet run --project Benchmarks/Benchmarks.csproj -c Release
 ```
 
-The tests cover 99% of the lines and branches of the library. CI also publishes and runs `Tests/NativeAotTest` with NativeAOT on Windows and Linux.
+The tests cover 99% of the lines and branches of the library. To measure the coverage:
+
+```shell
+dotnet test --project xUnitTest/xUnitTest.csproj -c Release --coverage --coverage-settings xUnitTest/coverage.config --coverage-output-format cobertura --coverage-output "$PWD/artifacts/coverage/coverage.cobertura.xml"
+```
+
+`Tests/NativeAotTest` checks the library in a native executable. CI runs it on Windows and Linux:
+
+```shell
+dotnet publish Tests/NativeAotTest/NativeAotTest.csproj -c Release -r win-x64 -o artifacts/native-aot
+./artifacts/native-aot/NativeAotTest.exe --require-aot
+```
