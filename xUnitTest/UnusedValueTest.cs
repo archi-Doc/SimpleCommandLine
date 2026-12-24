@@ -214,7 +214,7 @@ public class UnusedValueTest
     [InlineData("tag", "a#b // c", "a#b // c")]
     [InlineData("tag", "{Name=a}", "a")]
     [InlineData("tag", "{Name=\"a#b\"}", "a#b")]
-    [InlineData("tag", "{Name=a // b\n}", null)]
+    [InlineData("tag", "{Name=a /* b */}", null)]
     public void TinyhandValuesAreUsedCompletely(string name, string value, string? expected)
     {
         var parser = CreateBuilder().Build(Settings);
