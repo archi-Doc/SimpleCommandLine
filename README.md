@@ -1,46 +1,51 @@
 # SimpleCommandLine
 
-![NuGet](https://img.shields.io/nuget/v/SimpleCommandLine) ![Build and Test](https://github.com/archi-Doc/SimpleCommandLine/actions/workflows/test.yml/badge.svg)
+[![NuGet](https://img.shields.io/nuget/v/SimpleCommandLine)](https://www.nuget.org/packages/SimpleCommandLine) [![Build and Test](https://github.com/archi-Doc/SimpleCommandLine/actions/workflows/test.yml/badge.svg)](https://github.com/archi-Doc/SimpleCommandLine/actions/workflows/test.yml)
 
-A command-line parser for .NET console applications.
-
-- Describe commands and options with attributes.
-- Parse raw command lines or pre-split argument arrays.
-- Use typed registration for trimming and NativeAOT.
-- Share command registration with Arc.Unit and dependency injection.
-- Support required and nested options, environment variables, aliases, help, and version output.
-
-Upgrading from 0.46.0 or earlier? Public API names changed; see [SimpleCommandLine Name Changes](doc/SimpleCommandLine%20Name%20Changes.md).
+A command-line parser for .NET console applications. You describe commands and options with attributes. The library parses the arguments, fills a typed options object, and runs the command.
 
 ## Contents
 
-- [Requirements and Installation](#requirements-and-installation)
+- [Overview](#overview)
 - [Quick Start](#quick-start)
-- [Commands](#commands)
-- [Options](#options)
-- [Argument Syntax](#argument-syntax)
-- [Parser Options](#parser-options)
-- [Parser API and State](#parser-api-and-state)
-- [Standalone Options](#standalone-options)
-- [NativeAOT and Trimming](#nativeaot-and-trimming)
-- [Arc.Unit Integration](#arcunit-integration)
-- [Command Groups](#command-groups)
-- [Helper Methods](#helper-methods)
-- [Performance](#performance)
-- [Tests and Coverage](#tests-and-coverage)
-- [License](#license)
+- [Features](#features): [Commands](#commands), [Options](#options), [Command-Line Syntax](#command-line-syntax), [Help and Version](#help-and-version), [Results and Exit Codes](#results-and-exit-codes), [Parser Settings](#parser-settings), [Several Commands in One Line](#several-commands-in-one-line), [Options Without Commands](#options-without-commands), [Dependency Injection](#dependency-injection), [Command Groups](#command-groups), [Arc.Unit](#arcunit), [Trimming and NativeAOT](#trimming-and-nativeaot), [Helper Methods](#helper-methods)
+- [Notes](#notes): [Common Mistakes](#common-mistakes), [Exceptions](#exceptions), [State and Concurrency](#state-and-concurrency), [Environment](#environment)
+- [Other Information](#other-information)
 
-## Requirements and Installation
+## Overview
 
-Targets **.NET 11**. Install the package in a .NET 11 or later application:
+- **Typed options**: strings, numbers, Booleans, characters, enums, nullable values, and nested options.
+- **Required options**, given by name or by position.
+- **Help, errors, and version output** without extra code.
+- **Two kinds of input**: the `string[]` of `Main`, or one command-line string for consoles and scripts.
+- **Command groups**, default commands, aliases, and values from environment variables.
+- **Dependency injection** with any `IServiceProvider`, and integration with [Arc.Unit](https://github.com/archi-Doc/Arc.Unit).
+- **Trimming and NativeAOT** support.
 
-```shell
-dotnet add package SimpleCommandLine
-```
+The library requires **.NET 11** or later. All types are in the `SimpleCommandLine` namespace:
+
+| Type | Purpose |
+| --- | --- |
+| `SimpleCommandAttribute` | Gives a command class its name, alias, and description. |
+| `ISimpleCommand<TOptions>`, `ISimpleCommand` | The interface of a command with or without options. |
+| `SimpleOptionAttribute` | Turns a field or property into an option. |
+| `SimpleParserBuilder` | Registers commands and creates a parser. **Start here.** |
+| `SimpleParser` | Parses arguments, runs commands, and writes help. |
+| `SimpleParserOptions` | Settings of a parser. |
+| `SimpleParserHelper` | Methods for command-line text and argument arrays. |
+| `UnitCommandExtensions`, `SimpleCommandGroup<TSelf>` | Arc.Unit integration. |
 
 ## Quick Start
 
-Use this as `Program.cs` in a console application:
+Create a console application and add the package:
+
+```shell
+dotnet new console -n MyApp
+cd MyApp
+dotnet add package SimpleCommandLine
+```
+
+Replace `Program.cs`:
 
 ```csharp
 using System;
@@ -56,11 +61,11 @@ await parser.ParseAndExecute(args);
 
 public class GreetOptions
 {
-    [SimpleOption("name", ShortName = "n", IsRequired = true)]
+    [SimpleOption("name", ShortName = "n", Description = "Person to greet.", IsRequired = true)]
     public string Name { get; set; } = string.Empty;
 
-    [SimpleOption("count", ShortName = "c")]
-    public int Count { get; set; } = 1;
+    [SimpleOption("count", ShortName = "c", Description = "Number of greetings.")]
+    public int Count { get; set; } = 1; // The initial value is the default value.
 }
 
 [SimpleCommand("greet", Alias = "g", Description = "Print a greeting.")]
@@ -70,7 +75,6 @@ public class GreetCommand : ISimpleCommand<GreetOptions>
     {
         for (var i = 0; i < options.Count; i++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             Console.WriteLine($"Hello, {options.Name}!");
         }
 
@@ -79,432 +83,519 @@ public class GreetCommand : ISimpleCommand<GreetOptions>
 }
 ```
 
-```shell
-dotnet run -- greet -name "Ada Lovelace" -count 2
-dotnet run -- g Ada
-dotnet run -- help greet
-dotnet run -- version
+Run it:
+
+```console
+> dotnet run -- greet -name "Ada Lovelace" -count 2
+Hello, Ada Lovelace!
+Hello, Ada Lovelace!
+
+> dotnet run -- g Ada
+Hello, Ada!
+
+> dotnet run -- help greet
+Usage: MyApp greet -option value...
+
+greet Print a greeting.
+  -name, -n <String>    Person to greet. (Required)
+  -count, -c <Int32>    Number of greetings. (Default: 1)
 ```
 
-`GreetCommand` is the default command because it is registered first. With the default settings, `greet Ada` and `greet -name Ada` are equivalent: `Ada` supplies the first unset required option.
+How the arguments are read:
 
-## Commands
+1. The first argument selects a command by name or alias. If it matches none, the default command runs. Here that is `greet`, because it was registered first.
+2. `-name value` or `--name value` sets an option. Every option takes a value, including Boolean options: `-verbose true`.
+3. A value without an option name is assigned to the first required option that is not set yet. All other arguments are passed to `Execute` in `args`.
+4. If the arguments are invalid, the parser writes the errors and help, and the command does not run.
 
-A command class has `[SimpleCommand(...)]` and implements either:
-
-- `ISimpleCommand<TOptions>`: `Task Execute(TOptions options, string[] args, CancellationToken cancellationToken)`.
-- `ISimpleCommand`: `Task Execute(string[] args, CancellationToken cancellationToken)`.
-
-`args` contains unconsumed arguments. Explicit interface implementations are supported. The parser forwards cancellation tokens; command implementations must observe them. Register commands with options using `AddCommand<TCommand, TOptions>()`, and commands without options using `AddCommand<TCommand>()`.
-
-| `SimpleCommandAttribute` member | Meaning |
-| --- | --- |
-| `CommandName` | Case-insensitive name, trimmed of surrounding whitespace. An empty name is a default candidate; an empty argument is a value and does not select it. |
-| `Alias` | An explicit case-insensitive alias, trimmed of surrounding whitespace; empty by default. |
-| `IsDefault` | Marks a default candidate; false by default. |
-| `Description` | Text shown in help. |
-| `IsCommandGroup` | Marks a command group, such as `SimpleCommandGroup<TSelf>`. Accepts unknown options even with `RejectUnknownOptionNames` and leaves command-specific help for the child parser. |
-
-The first default candidate wins; otherwise, the first registered command is used. `RequireCommandName` disables the default. When the default is used, an unrecognized first word remains an argument; it is not an unknown-command error. Command names take precedence over aliases. With `GenerateAliases`, hyphen-separated initials become aliases, such as `remove-file` to `rf`; conflicts with command names or existing aliases are skipped.
-
-The provider in `ServiceProvider` is asked for each command instance on first access. If it returns null, the parser uses a public parameterless constructor. The parser caches the instance, even for a transient DI registration.
-
-### Help and Version
-
-| Input | Result |
-| --- | --- |
-| `help` or `-help` | Help for all commands. |
-| `help greet` | Help for the full command name `greet`. |
-| `greet help` or `greet -help` | Help for `greet`. |
-| `version` or `-version` | Entry assembly version output. |
-| `h` or `-h` | General help when `GenerateAliases` is enabled. |
-
-Registered commands and aliases are resolved before built-in help/version names. A registered `help` option takes precedence over `greet -help`; `greet help` still requests help. Command groups receive command-specific help as remaining arguments.
-
-`Parse()` returns true for help/version requests and sets `HelpCommandName` or `IsVersionRequested`, leaving `CurrentCommand` null. `Execute()` writes the requested output. Explicit help/version requests take precedence over the `Command` environment variable.
-
-## Options
-
-Options types are classes or structures, normally with public parameterless constructors; the implicit constructor of a structure is sufficient. Annotated instance fields and properties are discovered, including inherited and non-public members. Setters may be non-public; getter-only auto-properties use their backing fields. Getter-only computed properties and indexers are rejected. Virtual overrides replace their base option metadata while retaining its position in required-option ordering.
-
-| `SimpleOptionAttribute` member | Meaning |
-| --- | --- |
-| `LongName` | Required nonblank name, used as `-name` or `--name`; case insensitive. |
-| `ShortName` | Optional short name; blank names are ignored. Long names take precedence over short names. |
-| `Description` | Text shown in help. |
-| `DefaultValueText` | Help-only text; does not assign a value. Required options display it as a hint. |
-| `IsRequired` | Requires a successfully supplied value on each parse. |
-| `ReadFromEnvironment` | Reads from the environment when no value was successfully supplied. |
-| `ArgumentProcessing` | Normalizes raw values; defaults to `ReplaceNewlinesWithSpace`. |
-
-Set ordinary defaults in member initializers or the options constructor. Repeated valid occurrences use the last value. Every recognized option needs a value, including boolean options such as `-enabled true`. Only leading hyphens are removed during name lookup: `-name-` targets an option named `name-`, and `help-` does not request help.
-
-### Required Values and Environment Variables
-
-An unset required option fails parsing even if its member has an initializer. Unnamed values supply the first unset required option in base-to-derived reflection order; within each type, this may differ from source order when fields and properties are mixed. Use explicit option names when ordering matters, or set `AllowPositionalRequiredOptions = false`. An empty string is a valid value for a required string option.
-
-For `ReadFromEnvironment`, the short-name environment variable is checked first, then the long name if the short variable is absent. An invalid short-name value does not fall back to the long-name variable. A successfully parsed input value takes precedence. An invalid supplied value still makes ordinary `Parse()` fail even if the environment provides a valid fallback.
-
-Environment values use raw-value normalization, including quote removal and `ArgumentProcessing`, even when the command was supplied as an argument array.
+By default, mistyped names are not errors. Applications with several commands usually want strict settings:
 
 ```csharp
-[SimpleOption("api-key", ShortName = "API_KEY", ReadFromEnvironment = true)]
+var parser = new SimpleParserBuilder()
+    .AddCommand<GreetCommand, GreetOptions>()
+    .Build(SimpleParserOptions.Standard with
+    {
+        RequireCommandName = true,       // A missing or unknown command name is an error.
+        RejectUnknownOptionNames = true, // An unknown option name is an error.
+    });
+```
+
+The other examples in this document use the same `using` directives and the same greeting types.
+
+## Features
+
+### Commands
+
+A command is a class that has `[SimpleCommand]` and implements one of these interfaces:
+
+| Interface | Method | Registration |
+| --- | --- | --- |
+| `ISimpleCommand<TOptions>` | `Task Execute(TOptions options, string[] args, CancellationToken cancellationToken)` | `AddCommand<TCommand, TOptions>()` |
+| `ISimpleCommand` | `Task Execute(string[] args, CancellationToken cancellationToken)` | `AddCommand<TCommand>()` |
+
+- `options` is a new object for each parse.
+- `args` contains the arguments that were not used as options. It is never null.
+- `cancellationToken` is the token passed to `ParseAndExecute` or `Execute`. The command must check it. The library does not handle Ctrl+C.
+
+| `SimpleCommandAttribute` | Default | Meaning |
+| --- | --- | --- |
+| `CommandName` (constructor) | | Command name. Case is ignored. Do not use spaces or a leading hyphen. |
+| `Alias` | `""` | Another name for the command. Case is ignored. |
+| `Description` | `""` | Text shown in help. |
+| `IsDefault` | `false` | Makes this the default command. |
+| `IsCommandGroup` | `false` | The command passes its arguments to child commands. See [Command Groups](#command-groups). |
+
+**Default command.** This is the first command that has `IsDefault = true` or an empty name; otherwise, the first registered command. It also runs when the first argument matches no command, and reads that argument as a value: `gret Ada` prints `Hello, gret!`. Set `RequireCommandName = true` to have no default command.
+
+**Command objects.** The parser creates a command object when it is first needed, and reuses it. It asks the `ServiceProvider` in the parser settings first, and then uses the public parameterless constructor.
+
+### Options
+
+An options type is a class, record, or structure with a public parameterless constructor. Its fields and properties become options when they have `[SimpleOption]`:
+
+```csharp
+public enum LogLevel { Error, Warning, Information }
+
+public class BuildOptions
+{
+    [SimpleOption("project", ShortName = "p", Description = "Project file.", IsRequired = true)]
+    public string Project { get; set; } = string.Empty;
+
+    [SimpleOption("log-level", Description = "Log level.")]
+    public LogLevel LogLevel { get; set; } = LogLevel.Warning; // -log-level error
+
+    [SimpleOption("verbose", Description = "Show details.")]
+    public bool Verbose { get; set; } // -verbose true
+
+    [SimpleOption("timeout", Description = "Timeout in seconds.")]
+    public int? Timeout { get; set; } // null if omitted
+}
+```
+
+| `SimpleOptionAttribute` | Default | Meaning |
+| --- | --- | --- |
+| `LongName` (constructor) | | Option name. Case is ignored. Write it without hyphens: `"name"`, not `"--name"`. |
+| `ShortName` | `null` | Another name for the option: `-n value`. |
+| `Description` | `""` | Text shown in help. |
+| `DefaultValueText` | `null` | Default value shown in help. It does not set the value. |
+| `IsRequired` | `false` | A value must be supplied. The initial value of the member does not count. |
+| `ReadFromEnvironment` | `false` | Reads an environment variable if the option is omitted. |
+| `ArgumentProcessing` | `ReplaceNewlinesWithSpace` | How newlines in the value are processed. See [Command-Line Syntax](#command-line-syntax). |
+
+- If an option is repeated, the last value is used.
+- Members can be non-public, inherited, or read-only (`{ get; }`, `{ get; init; }`). Static members are ignored.
+
+#### Supported Types
+
+| Type | Accepted values |
+| --- | --- |
+| `string` | Any text, including an empty string. |
+| `bool` | `true` or `false`. Case is ignored. |
+| `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong` | Decimal integers, such as `-5`. |
+| `float`, `double`, `decimal` | Numbers in the invariant culture, such as `1.5`. |
+| `char` | The first character of the value. |
+| Enums | A member name (case is ignored), a number, or a combination such as `"Read, Write"`. The result is not checked: every enum accepts combinations and numbers without a member. |
+| Nullable forms of the value types above | The same values. Use them to detect an omitted option. |
+| Another options type | [Nested options](#nested-options) in braces. |
+
+Other types, such as `DateTime`, `Guid`, `TimeSpan`, `Uri`, and `FileInfo`, are not converted. Use a `string` option, and convert and check the value in the command:
+
+```csharp
+if (!DateOnly.TryParse(options.Date, CultureInfo.InvariantCulture, out var date))
+{
+    Console.Error.WriteLine($"Invalid date: {options.Date}");
+    Environment.ExitCode = 1;
+    return Task.CompletedTask;
+}
+```
+
+An option has one value. To accept several values, read them from `args`, or split one value such as `-tags "a,b,c"` in the command. In a command-line string, the quotes are necessary, because commas separate arguments.
+
+#### Required Options
+
+Parsing fails if a required option has no value. The option name can be omitted: `greet Ada` means `greet -name Ada`. Values without names fill the unset required options in declaration order: base types first, and properties before fields. Set `AllowPositionalRequiredOptions = false` to always require the names.
+
+#### Environment Variables
+
+If `ReadFromEnvironment` is `true` and the option is omitted, the value comes from the environment variable named `ShortName`. If that variable does not exist, `LongName` is used. The variable satisfies `IsRequired`, also if it is empty. An invalid value is an error.
+
+```csharp
+[SimpleOption("api-key", ShortName = "MYAPP_API_KEY", ReadFromEnvironment = true)]
 public string ApiKey { get; set; } = string.Empty;
 ```
 
-With `ReadCommandFromEnvironment` enabled, the `Command` environment variable selects a command name or alias when the input does not select one. An unknown environment value falls back to normal default-command behavior. Invalid environment option values fail `Parse()`.
+#### Nested Options
 
-### Supported Types
-
-| Type | Conversion |
-| --- | --- |
-| `string` | Raw values use `ArgumentProcessing`; array values are kept verbatim. |
-| `bool` | `true` or `false`, case insensitive. |
-| `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong` | Invariant-culture numbers. |
-| `float`, `double`, `decimal` | Invariant-culture numbers. |
-| `char` | The first character of a nonempty value. |
-| Enum | Case-insensitive member names or numeric values. |
-| Nullable value types | Nullable forms of the supported numeric, boolean, character, and enum types. |
-| Options class or structure | A nested expression, usually enclosed in braces. Nullable structures are supported. |
-
-Numeric enum values need not name a declared member. Conversion failures make ordinary `Parse()` return false. Unsupported types are treated as nested options types, not converted using general-purpose type converters.
-
-### Nested Options and Tinyhand
-
-Register every nested type with `AddOptionsType<TOptions>()`. This standalone program parses an endpoint:
+An option can be another options type. Register each nested type with `AddOptionsType<TOptions>()`, and write its value in braces:
 
 ```csharp
-using System;
-using SimpleCommandLine;
-
-var builder = new SimpleParserBuilder().AddOptionsType<EndpointOptions>();
-if (builder.TryParseOptions<NetworkOptions>("-server {-host localhost -port 100}", out var options))
+public class EndpointOptions
 {
-    Console.WriteLine($"{options.Server.Host}:{options.Server.Port}");
+    [SimpleOption("host")]
+    public string Host { get; set; } = "localhost";
+
+    [SimpleOption("port")]
+    public int Port { get; set; } = 80;
 }
 
-public class NetworkOptions
+public class ConnectOptions
 {
     [SimpleOption("server")]
     public EndpointOptions Server { get; set; } = new();
 }
+```
 
-public class EndpointOptions
+```csharp
+var parser = new SimpleParserBuilder()
+    .AddCommand<ConnectCommand, ConnectOptions>()
+    .AddOptionsType<EndpointOptions>()
+    .Build();
+
+await parser.ParseAndExecute("connect -server {-host example.com -port 8080}");
+```
+
+- In a shell, enclose the braces in quotes so that the value stays one argument: `-server "{-host example.com -port 8080}"`.
+- A supplied value creates a new object with the default values of the nested type. It is not merged with the object in the member.
+- If the option is omitted, the member keeps its object. If the member is null, a new object is created.
+- Required options of the nested type are checked only if the nested option is supplied. To require the nested option itself, set `IsRequired = true` on it.
+- Text that does not belong to an option is ignored without an error. For example, `-server example.com` gives the default values, because it contains no option name.
+- Nested types can contain other nested types, but not themselves.
+
+`[TinyhandObject]` types of [Tinyhand](https://github.com/archi-Doc/Tinyhand) and arrays such as `int[]` also accept Tinyhand text: `-server "{Host=example.com, Port=8080}"`, `-ids "{1, 2, 3}"`. Register them with `AddOptionsType<TOptions>()` as well. Text that cannot be converted is not reported as an error, and arrays cause warnings when you publish with NativeAOT.
+
+### Command-Line Syntax
+
+`Parse` and `ParseAndExecute` accept two kinds of input:
+
+| Input | Use it for | How it is read |
+| --- | --- | --- |
+| `string[]` | The arguments of `Main` | Each element is one argument. Values are not changed. |
+| `string` | Text from a console, file, or test | The text is split by the rules below. |
+
+Rules for both kinds of input:
+
+- An argument that starts with `-` is an option name, unless the next character is a digit or `.`. So `-5` and `-.5` are values.
+- Unknown option names and extra values are passed to the command in `args`. If `RejectUnknownOptionNames` is `true`, unknown option names are errors.
+- An argument that is only `|` ends the command. The arguments after it are ignored.
+
+Additional rules for a `string`:
+
+| Text | Meaning |
+| --- | --- |
+| Whitespace, `,` | Separates arguments. |
+| `"a b"`, `'a b'` | One value. Write `\"` or `\'` for a quote in it. |
+| `"""a "b" c"""` | One value that can contain quotes. `ArgumentDelimiter` changes the delimiter. |
+| `{...}` | One value with nested options. |
+
+- `|` outside quotes and braces ends the command, also without spaces around it. The rest of the text is ignored.
+- A value in quotes can start with `-`: `-name "-abc"`. This is not possible in a `string[]`.
+- Other backslashes are kept, so `C:\Temp` needs no escape. Do not end a quoted value with a backslash, because `\"` is a quote.
+- Newlines in a value are processed as follows. Set `ArgumentProcessing` on the option to change this.
+
+| `ArgumentProcessing` | CR | LF | `\"` and `\'` |
+| --- | --- | --- | --- |
+| `ReplaceNewlinesWithSpace` (default) | Removed | Space | `"` and `'` |
+| `RemoveNewlines` | Removed | Removed | `"` and `'` |
+| `AsIs` | Kept | Kept | Kept |
+
+**Not supported:** `--name=value`, `-nvalue`, combined flags (`-abc`), options without a value, the `--` marker, and `/name`.
+
+### Help and Version
+
+| Input | Output |
+| --- | --- |
+| `help`, `-help`, `--help` | Help for all commands. |
+| `help greet`, `greet help`, `greet -help` | Help for `greet`. |
+| `version`, `-version`, `--version` | Version of the application, such as `1.2.3`. Set it with `<Version>` in the project file. |
+| `h`, `-h` | The same as `help`, but only if `GenerateAliases` is `true`. |
+
+These names are recognized only in the positions shown. Your own commands, and options such as `-help`, take precedence over them. After `help`, an alias or an unknown name shows the help for all commands, and is not an error. The parser writes everything, including errors, to standard output.
+
+Help text can be changed at run time:
+
+```csharp
+if (parser.TryGetOption("greet", "name", out var option))
 {
-    [SimpleOption("host")]
-    public string Host { get; set; } = string.Empty;
-
-    [SimpleOption("port")]
-    public int Port { get; set; }
+    option.Description = "Name of the person.";
 }
 ```
 
-Each explicit nested occurrence creates a fresh value instead of merging into the previous instance. Unspecified nested members at every level retain their existing instance, or are initialized when possible. Nested types are described once each in help. Circular type dependencies are rejected.
+### Results and Exit Codes
 
-For types registered with Tinyhand, nested values first use Tinyhand string parsing or deserialization, then fall back to option parsing if no object is returned. Tinyhand reconstruction can also create registered nested types without public parameterless constructors. These types still need `AddOptionsType<TOptions>()` for trimming and NativeAOT; root command options retain the `new()` constraint of `ISimpleCommand<TOptions>`.
-
-## Argument Syntax
-
-### Raw Command Lines
-
-| Syntax | Meaning |
-| --- | --- |
-| `-name value`, `--name value` | An option and its value. |
-| `value` | An unnamed required value or a remaining argument. |
-| `"a b"`, `'a b'` | One value containing spaces. |
-| `"""a "quoted" value"""` | A value enclosed by the default argument delimiter. |
-| `{...}` | A nested options expression. |
-| `-5`, `-.5` | Negative values, not option names. |
-| `,` | An argument separator, like whitespace. |
-| `\|` | Ends the current command outside quotes or braces. |
-
-Quotes and the configured delimiter are removed before scalar conversion, including numeric and enum conversion. Quote characters preceded by a backslash do not open or close single/double-quoted text. This is the library's syntax, not a shell grammar.
-
-Supply option names and values as separate arguments. Assignment syntax (`--name=value`), bundled short flags (`-abc`), implicit boolean flags, and the `--` end-of-options marker are not supported. Unknown option names remain in `args` unless `RejectUnknownOptionNames` is enabled; a following unnamed value can still fill a required option.
-
-| `ArgumentProcessing` | Raw-value handling after removing enclosing quotes/delimiters |
-| --- | --- |
-| `ReplaceNewlinesWithSpace` | Removes `\r`, replaces `\n` with a space, and unescapes `\'` and `\"`. |
-| `RemoveNewlines` | Removes `\r` and `\n`, and unescapes `\'` and `\"`. |
-| `AsIs` | Preserves newlines and escapes. |
-
-Nested brace expressions retain their syntax until their own parser handles it. Remaining scalar arguments use `ReplaceNewlinesWithSpace`. Setting `ArgumentDelimiter = string.Empty` disables the extra delimiter; single and double quotes remain active. Choose custom delimiters without whitespace. A matching delimiter takes precedence over commas, pipes, and braces; for example, `ArgumentDelimiter = "||"` parses `||a | b||` as one value.
-
-### Pre-split Argument Arrays
-
-Each `string[]` element is already one argument. Spaces, empty values, commas, quotes, escapes, and newlines inside a value are kept verbatim. Option-name detection still applies, and a standalone `|` still ends the command:
+`ParseAndExecute` calls `Parse` and then `Execute`. The library does not set the exit code. To set it, call the two methods separately:
 
 ```csharp
-parser.Parse(new[] { "greet", "-name", "Ada Lovelace", "-count", "2" });
+if (!parser.Parse(args))
+{
+    await parser.Execute(); // Writes the errors and help.
+    return 1;
+}
+
+await parser.Execute(); // Runs the command, or writes help or the version.
+return Environment.ExitCode; // A command can set Environment.ExitCode.
 ```
 
-Nested expressions belong in one element, such as `"{-host 'two words' -port 100}"`. Do not add shell-style enclosing quotes to ordinary array values. A leading hyphen is interpreted as an option prefix unless followed by a digit or `.`; raw input can enclose such a value in quotes. If you intentionally have command-line fragments, join them explicitly and use the string overload. Earlier versions joined arrays automatically.
-
-### Multiple Commands
-
-A parse handles only the input before the first command separator. Split raw text to execute several commands using an existing parser:
+To read the result without running the command, for example in a test:
 
 ```csharp
-foreach (var line in "greet Ada | greet Grace".SplitCommandLines())
+if (parser.Parse("greet Ada -count 2") && parser.CurrentCommand is { } command)
+{
+    var options = (GreetOptions)command.OptionSet.Instance!; // Name = "Ada", Count = 2
+    var remaining = command.OptionSet.RemainingArguments!;   // Empty
+}
+```
+
+| `SimpleParser` member | Meaning |
+| --- | --- |
+| `Parse(string[])`, `Parse(string)` | Returns `true` for a command, help, or version request, and `false` for invalid input. |
+| `Execute(cancellationToken)` | Runs the parsed command, or writes help, errors, or the version. |
+| `ParseAndExecute(input, cancellationToken)` | `Parse` and `Execute` in one call. |
+| `CurrentCommand` | The parsed command. Null after an error and for help and version requests. |
+| `HelpCommandName` | The command whose help `Execute` writes. Empty means all commands; null means no help. |
+| `IsVersionRequested` | Whether `Execute` writes the version. |
+| `DefaultCommandName` | Name of the default command, or null. |
+| `NameToCommand`, `AliasToCommand` | Commands by name and by alias. |
+| `TryGetCommand(name, out command)` | Finds a command by name, not by alias. |
+| `TryGetOption(commandName, longOptionName, out option)` | Finds an option by command name and long option name. |
+| `ShowHelp(commandName)`, `ShowVersion(prefix)` | Writes help or the version now. |
+| `ShowCommandList(maxColumnWidth)` | Writes the command names in columns. |
+| `AddErrorMessage(message)` | Adds an error to the next help output. The next parse clears it. |
+
+The error texts are only written by `Execute` and `ShowHelp`; no property returns them. To check whether an option was supplied, use `command.OptionSet.LongNameToOption["count"].IsValueSet`.
+
+### Parser Settings
+
+`SimpleParserOptions` has no public constructor. Change `SimpleParserOptions.Standard` with a `with` expression, and pass the result to `Build`.
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `ServiceProvider` | `null` | Creates command objects. See [Dependency Injection](#dependency-injection). |
+| `RequireCommandName` | `false` | Requires a command name or alias. There is no default command. |
+| `RejectUnknownOptionNames` | `false` | Makes unknown option names an error. |
+| `AllowPositionalRequiredOptions` | `true` | Lets the names of required options be omitted. |
+| `GenerateAliases` | `false` | Creates missing aliases from initials (`remove-file` becomes `rf`), and enables `h` for help. |
+| `ReadCommandFromEnvironment` | `true` | Lets the environment variable `Command` select the command. See [Environment](#environment). |
+| `ArgumentDelimiter` | `"""` | Delimiter for values that contain quotes. An empty string disables it. |
+| `DisplayUsage` | `true` | Shows the usage line in help. |
+| `DisplayCommandListAsHelp` | `false` | Shows the command names in one line, without details, in the help for all commands. |
+| `SuppressConsoleOutput` | `false` | Turns off all output of the parser. Output of commands is not affected. |
+
+`SimpleParserOptions.CommandNameRequired` and `SimpleParserOptions.UnknownOptionNamesRejected` are presets with one of these settings enabled.
+
+### Several Commands in One Line
+
+The parser reads one command. Split the text at `|` to run several:
+
+```csharp
+foreach (var line in "greet Ada | greet Grace -count 2".SplitCommandLines())
 {
     await parser.ParseAndExecute(line);
 }
 ```
 
-`SplitCommandLines()` preserves empty segments, including the final segment after a trailing separator. For example, `"a||"` produces `["a", "", ""]`; blank input produces an empty array. Skip empty segments in the loop if they should not invoke the default command.
+A `|` inside quotes or braces does not split the text. An empty part, as in `a || b`, becomes an empty string, which runs the default command. Skip it if you do not want that.
 
-## Parser Options
+### Options Without Commands
 
-Use `SimpleParserOptions.Standard with { ... }` to customize parsing. `CommandNameRequired` and `UnknownOptionNamesRejected` are presets that enable their respective flags independently.
-
-| Property | Default | Meaning |
-| --- | --- | --- |
-| `ServiceProvider` | `null` | Resolves command instances and an optional `IConsoleService`. |
-| `RequireCommandName` | `false` | Requires a command name or alias; disables the default command. |
-| `RejectUnknownOptionNames` | `false` | Rejects unknown option names, except for command groups. |
-| `DisplayUsage` | `true` | Includes usage text in help. |
-| `DisplayCommandListAsHelp` | `false` | Uses a single-line name list for general help; command-specific help remains detailed. |
-| `AllowPositionalRequiredOptions` | `true` | Allows unnamed required values. |
-| `GenerateAliases` | `false` | Creates nonconflicting command initials and enables the help alias `h`. |
-| `ReadCommandFromEnvironment` | `true` | Uses the `Command` variable when no command/help/version request is recognized. |
-| `ArgumentDelimiter` | `"""` | Extra raw-value delimiter; an empty string disables it. |
-| `SuppressConsoleOutput` | `false` | Skips parser output and help/version/list formatting, including help-only instance creation. Command output is unaffected. |
-
-## Parser API and State
-
-Build a parser once and use it sequentially. Each parse clears the previous command, help/version flags, and errors. A command parse creates fresh root options. Command instances and edited help descriptions remain cached.
-
-| Member | Meaning |
-| --- | --- |
-| `Parse(string)` / `Parse(string[])` | Returns true for a valid command or help/version request; false for a parsing error. |
-| `Execute(token)` | Executes the stored command or writes help/errors/version. Repeated calls repeat the operation. |
-| `ParseAndExecute(input, token)` | Parses, then executes or displays output, including help after a parse error. |
-| `CurrentCommand` | Result of the latest parse; null before parsing, on error, or for help/version. |
-| `DefaultCommandName` | Selected default name; null when disabled or no commands exist. |
-| `HelpCommandName` | Null for no help request, empty for all commands, or a specific command name. |
-| `IsVersionRequested` | Whether the latest parse requested version output. |
-| `OriginalCommandLine` | Raw input, or array elements joined with spaces on first access for diagnostics. |
-| `ParserOptions` / `RejectUnknownOptionNames` | Parser configuration and its unknown-option-name flag. |
-| `NameToCommand` / `AliasToCommand` | Case-insensitive command lookups. |
-| `TryGetCommand(name, out command)` | Looks up a full command name, not an alias. |
-| `TryGetOption(commandName, longOptionName, out option)` | Looks up a long option name under a full command name. |
-| `ShowHelp(commandName)` | Writes help. Null uses `HelpCommandName`; empty or unknown names target all commands. |
-| `ShowVersion(prefix)` | Writes version output with an optional prefix. |
-| `ShowCommandList(maxColumnWidth)` | Writes columns, capped at 19 characters by default. Redirected output uses an 80-character width. Zero writes a blank line; negative widths throw. |
-| `AddErrorMessage(message)` | Adds text to the next help output; the next parse clears it. |
-| `AddOptionSetUsage(optionSet)` | Adds a nested type to the current help traversal, deduplicated by type. `ShowHelp` rebuilds this list. |
-
-`SimpleParser.Command` exposes the cached `CommandInstance` and its `OptionSet`. The latter exposes `Instance`, `DefaultInstance`, `Options`, and `RemainingArguments`. `SimpleParser.Option` exposes member metadata and editable `Description` / `DefaultValueText` for help customization.
-
-The low-level `OptionSet.Parse` and `Option.Parse` methods process raw tokens, unlike `SimpleParser.Parse(string[])`. `OptionSet.Parse` updates its existing instance; `Option.Parse` assigns one value without updating `IsValueSet`. Prefer the parser or builder APIs for normal use.
-
-Parsing errors request help; `Parse()` itself does not print it. Registration errors and user-code exceptions can still throw. To display parser errors, call `parser.Parse(args)` followed by `await parser.Execute(token)`. To handle errors yourself, branch on the parse result and distinguish `CurrentCommand` from help/version requests.
-
-Parsers and builders contain mutable state. Complete command execution before parsing again on the same instance. Use separate parsers for concurrent work; DI may still share command instances, so their own concurrency rules apply. Do not modify a supplied argument array before reading `OriginalCommandLine`, because that property reads the array lazily.
-
-## Standalone Options
-
-`SimpleParserBuilder.TryParseOptions<TOptions>` parses without a command and automatically registers the root type. Register nested types first. Both raw-string and pre-split-array overloads use `SimpleParserOptions.Standard` and stop at the first command separator. Raw input after that separator is not tokenized.
+`TryParseOptions` fills an options object when the application has no commands:
 
 ```csharp
-var builder = new SimpleParserBuilder();
-if (builder.TryParseOptions<GreetOptions>(new[] { "-name", "Ada Lovelace" }, out var options))
+var builder = new SimpleParserBuilder(); // Register nested types here with AddOptionsType<TOptions>().
+if (builder.TryParseOptions<GreetOptions>(args, out var options))
 {
     Console.WriteLine(options.Name);
 }
 ```
 
-This API is intentionally permissive: unknown names and invalid optional values are ignored. Missing required values or instance-creation failure return false. Invalid type metadata or missing nested registration may throw. Use a command parser's `Parse()` when all conversion errors must fail.
+It accepts a `string[]` or a `string`. It returns `false` only if a required value is missing or the object cannot be created. **Unknown options and invalid values are ignored**, and there is no help. To report errors or show help, use one command instead: it is the default command, so its name can be omitted.
 
-Pass an existing instance as the third argument to update it. Unspecified members are retained, but required values must be supplied on every call. Updates are not transactional: the instance may already be partly changed when parsing returns false. A structure is copied, so only the returned value is updated; its default value is the same as omitting the argument.
+Pass an existing object as the third argument to update it. Omitted options keep their values, but required options must be supplied again. If the method returns `false`, the object may be partly updated.
 
-## NativeAOT and Trimming
+### Dependency Injection
 
-`SimpleParserBuilder` uses typed interface dispatch and preserves reflection metadata needed for option creation and member access. Arc.Unit's generic registration extensions use the same registration implementation.
-
-| Registration | Purpose |
-| --- | --- |
-| `AddCommand<TCommand>()` | Registers a command without typed options. |
-| `AddCommand<TCommand, TOptions>()` | Registers a command and its root options type. |
-| `AddOptionsType<TOptions>()` | Preserves an options type and its base types; call for every nested type. |
-| `Build(parserOptions)` | Creates an independent parser from a registration snapshot, in insertion order. |
-
-Repeated registration with the same command/options pairing is safe. A conflicting pairing throws without changing the builder. Repeated builds reuse an immutable registration snapshot until a command or options type is added; every parser has independent parse state. Later builder changes do not affect an existing parser. All nested types must be registered even when no value is supplied for them in a particular invocation.
-
-The `SimpleParser(IEnumerable<Type>, ...)` constructor, public `SimpleParser.Command` constructor, static `SimpleParser.ParseAndExecute` / `TryParseOptions`, and legacy command-group constructor use runtime discovery. They carry `RequiresUnreferencedCode` and are intended for untrimmed applications. Migrate those calls to typed registration for trimming or NativeAOT. DI providers and serializers must also support the publishing mode.
-
-The library enables `IsAotCompatible` analysis. Publish the QuickStart sample on Windows x64:
-
-```powershell
-dotnet publish QuickStart/QuickStart.csproj -c Release -r win-x64 -p:PublishAot=true -o artifacts/quickstart
-./artifacts/quickstart/QuickStart.exe test -text example
-```
-
-The repository's QuickStart sample uses the command name `test`. For Linux, use `-r linux-x64` and run the executable without `.exe`. NativeAOT requires the platform's native toolchain; see Microsoft's [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/).
-
-## Arc.Unit Integration
-
-Import `SimpleCommandLine` to enable extensions on `IUnitConfigurationContext`. One generic registration adds Arc.Unit membership, DI registration, and parser metadata:
-
-```csharp
-using Arc.Unit;
-using SimpleCommandLine;
-
-var unitBuilder = new UnitBuilder();
-unitBuilder.Configure(context => context.AddCommand<GreetCommand, GreetOptions>());
-var unit = unitBuilder.Build();
-await unit.Context.CreateSimpleParser().ParseAndExecute(args);
-```
-
-This snippet reuses the greeting types from Quick Start. Registration overloads accept `ServiceLifetime` (default: `Scoped`) and return whether the command was newly added to the selected list. An existing DI registration, lifetime, or service instance is retained.
-
-| Registration | Parser creation | Membership |
-| --- | --- | --- |
-| `context.AddCommand<TCommand, TOptions>()` | `unit.Context.CreateSimpleParser()` | Top-level `Commands`. |
-| `context.AddSubcommand<TCommand, TOptions>()` | `unit.Context.CreateSimpleSubcommandParser()` | Separate `Subcommands` list. |
-| `context.GetSimpleCommandGroup<TParentCommand>().AddCommand<TCommand, TOptions>()` | `unit.Context.CreateSimpleParser<TParentCommand>()` | Children of `TParentCommand`. |
-
-Each registration has a `TCommand`-only overload. Use `context.AddOptionsType<TOptions>()` for each nested type; this registers metadata, not an options instance in DI. Register a parent separately to choose its list. Sharing metadata across groups does not add a command to other membership lists.
-
-The unit collects metadata through `IUnitCustomContext` and registers an immutable `SimpleCommandRegistry` singleton when configuration is finalized. Finish all registration during `UnitBuilder.Configure`. Changes through retained contexts or group builders after finalization throw. Different units have separate registries.
-
-Every creation call returns a fresh parser. The registry can also create a selected parser with `registry.CreateParser(commandTypes, parserOptions)`. That direct call uses standard options and does not add the unit's provider automatically. UnitContext extension methods do add that provider as a fallback. `CreateSimpleParser<TParentCommand>()` uses standard parser settings, not `SimpleCommandGroup` defaults.
-
-For a specific DI scope, supply its provider:
+Set `ServiceProvider` to create commands with constructor injection. Register the command classes in the container too:
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 
-using var scope = unit.Context.ServiceProvider.CreateScope();
-var parser = unit.Context.CreateSimpleParser(SimpleParserOptions.Standard with
-{
-    ServiceProvider = scope.ServiceProvider,
-});
+var services = new ServiceCollection();
+services.AddSingleton(TimeProvider.System);
+services.AddTransient<TimeCommand>();
+using var provider = services.BuildServiceProvider();
+
+var parser = new SimpleParserBuilder()
+    .AddCommand<TimeCommand>()
+    .Build(SimpleParserOptions.Standard with { ServiceProvider = provider });
+
 await parser.ParseAndExecute(args);
-```
 
-Each parser caches its resolved commands. Do not reuse a parser after its DI scope has been disposed.
-
-Arc.Unit's raw `AddCommand(typeof(...))` / `AddSubcommand(typeof(...))` calls do not record parser metadata. Generic registration can supplement a raw entry while retaining DI registration. Missing typed metadata or nested types produce an error when the parser is created.
-
-## Command Groups
-
-Derive from `SimpleCommandGroup<TSelf>` and set `IsCommandGroup = true`. This complete example registers a parent and child once and keeps child resolution in the parent's DI scope:
-
-```csharp
-using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Arc.Unit;
-using Microsoft.Extensions.DependencyInjection;
-using SimpleCommandLine;
-
-var builder = new UnitBuilder();
-builder.Configure(context =>
-{
-    context.AddCommand<DbCommand>();
-    context.GetSimpleCommandGroup<DbCommand>().AddCommand<DbListCommand>();
-});
-
-var unit = builder.Build();
-using var scope = unit.Context.ServiceProvider.CreateScope();
-await unit.Context.CreateSimpleParser(SimpleParserOptions.Standard with
-{
-    ServiceProvider = scope.ServiceProvider,
-}).ParseAndExecute(args);
-
-[SimpleCommand("db", IsCommandGroup = true)]
-public class DbCommand : SimpleCommandGroup<DbCommand>
-{
-    public DbCommand(SimpleCommandRegistry registry, UnitContext context, IServiceProvider services)
-        : base(registry, context, "list", SimpleParserOptions.Standard with
-        {
-            ServiceProvider = services,
-            RequireCommandName = true,
-            RejectUnknownOptionNames = true,
-            DisplayUsage = false,
-            DisplayCommandListAsHelp = true,
-        })
-    {
-    }
-}
-
-[SimpleCommand("list")]
-public class DbListCommand : ISimpleCommand
+[SimpleCommand("time", Description = "Print the current time.")]
+public class TimeCommand(TimeProvider timeProvider) : ISimpleCommand
 {
     public Task Execute(string[] args, CancellationToken cancellationToken)
     {
-        Console.WriteLine("List command");
+        Console.WriteLine(timeProvider.GetLocalNow());
         return Task.CompletedTask;
     }
 }
 ```
 
-Both `db list` and `db` execute the list command. `defaultCommandLine` is a raw command line, so it may include options. It is used only for an empty argument array; null leaves the input empty. Cancellation is forwarded to the selected child.
+- A parser requests each command once, even if it is registered as transient. It never disposes command objects; that is the task of the provider.
+- For scoped services, create a scope, set its `ServiceProvider`, and build a parser for that scope.
+- If the provider has an `Arc.Unit.IConsoleService`, the parser writes to it instead of `Console.Out`.
 
-When `parserOptions` is null, group defaults require a command name, reject unknown option names, disable usage text, and show a single-line list for general help. A supplied record replaces these defaults; only a missing service provider falls back to the unit's provider. The group's `Parser` is created lazily and cached.
+### Command Groups
 
-For nested groups, register the child group with `context.GetSimpleCommandGroup<TParentCommand>().AddCommand<TChildGroup>()`, then register that child's commands through its own group builder.
+A command group has child commands, such as `db list` and `db add`. Set `IsCommandGroup = true` and pass the arguments to another parser:
 
-The constructor taking a standalone `SimpleParserBuilder` remains available. The legacy `RegisterAndGetChildGroup(context, parentCommandType)` API registers Arc.Unit membership only: a null parent adds the command to the separate **subcommand list**, not the top-level list. It does not populate the shared registry. Prefer generic context/group extensions for shared registration.
+```csharp
+[SimpleCommand("db", Description = "Database commands.", IsCommandGroup = true)]
+public class DbCommand : ISimpleCommand
+{
+    private readonly SimpleParser parser = new SimpleParserBuilder()
+        .AddCommand<DbListCommand>()
+        .AddCommand<DbAddCommand, DbAddOptions>()
+        .Build(SimpleParserOptions.Standard with
+        {
+            RequireCommandName = true,
+            RejectUnknownOptionNames = true,
+        });
 
-## Helper Methods
+    public async Task Execute(string[] args, CancellationToken cancellationToken)
+    {
+        if (!this.parser.Parse(args))
+        {
+            Environment.ExitCode = 1;
+        }
 
-| Method | Meaning |
-| --- | --- |
-| `GetCommandLineArguments()` | Cached process command line with the executable path removed. |
-| `ExtractArguments(commandLine)` | Removes a quoted or whitespace-delimited executable path, skipping leading whitespace and trimming the remaining arguments. |
-| `PeekCommandName(commandLine)` | First whitespace-delimited word, or empty for blank input or a word starting with `-`; does not parse syntax. |
-| `SplitArguments(commandLine, delimiter)` | Raw tokens with enclosing quotes/braces retained. An empty delimiter argument selects triple quotes. |
-| `SplitCommandLines(commandLine, delimiter)` | Splits at unenclosed `\|` and rejoins tokens with spaces. Preserves empty segments; blank input returns an empty array. |
-| `SplitAtWhitespace(text)` | Splits at whitespace without interpreting quotes or braces. |
-| `JoinWithSpace(values)` | Joins with spaces without quoting; reparsing may lose argument boundaries. |
-| `TrimQuotes(text)` / `TrimQuotesAndBraces(text)` | Removes recognized wrappers and trims whitespace, including inside single/double quotes and braces. Triple-quoted interior whitespace is preserved; escapes are unchanged. |
-| `UnwrapDoubleQuotes(text)` / `UnwrapBraces(text)` | Removes a matching wrapper without trimming whitespace. |
-| `ProcessArgument(argument, parserOptions, processing)` | Unwraps raw values and applies newline/escape handling. |
-| `IsOptionName(text)` | Detects a leading `-`, except negative numeric forms. |
-| `CreateAliasFromCommandName(commandName)` | Hyphen-separated initials without checking registration conflicts. |
-| `TryGetAndRemoveOptionValue(ref args, name, out value)` | Removes a matching option/value pair before the first command separator. |
-| `AppendEnvironmentVariable(ref args, name)` / `AppendEnvironmentVariable(ref commandLine, name)` | Appends one literal array element, or unescaped text to a command-line string. |
+        await this.parser.Execute(cancellationToken); // Runs the child command, or writes errors or help.
+    }
+}
+```
 
-## Performance
+- Register only `DbCommand` in the main parser. `db list` runs a child command, `db help` shows all child commands, and `db help add` shows the help of one child.
+- The main parser does not check the arguments of child commands: its `Parse` returns `true` for `db lst`. The group must handle such errors, as shown above.
+- The child parser has its own settings. It does not inherit those of the main parser.
 
-Build once and reuse the parser sequentially. Prefer `Parse(string[])` when arguments are already split: it keeps value strings unchanged and avoids tokenizing raw text. It joins the array only if `OriginalCommandLine` diagnostics are requested, then releases its reference to that array. Each command parse creates fresh options, and returned remaining-argument arrays stay independent of later parses.
+With Arc.Unit, use `SimpleCommandGroup<TSelf>` as shown below.
 
-Raw parsing stops tokenization at the first command separator. Tokens are kept as ranges of the input, so a string is created only for a string option or a remaining argument. Numeric, boolean, and enum values are converted from spans, including quoted values that only need unwrapping. `SplitCommandLines()` constructs the final command strings directly from token ranges. Ranges use stack buffers, renting larger buffers for long inputs. Remaining arguments are recorded as indexes in a reused buffer that holds no references to the input. Primitive values other than booleans still require boxing for reflection-based member assignment.
+### Arc.Unit
 
-Reflection metadata of commands and options types is cached by type and shared by all parsers, without keeping collectible types alive. `TryParseOptions` reuses its internal state for consecutive calls with the same options type, so a repeated call allocates little more than the returned options. The library itself registers nothing at application startup.
+The extension methods in `UnitCommandExtensions` register a command in Arc.Unit, in dependency injection, and for the parser in one call:
 
-Run the dependency-free measurement harness in Release mode:
+```csharp
+using Arc.Unit;
+
+var builder = new UnitBuilder().Configure(context =>
+{
+    context.AddCommand<GreetCommand, GreetOptions>();
+    context.AddCommand<DbCommand>();
+    context.GetSimpleCommandGroup<DbCommand>().AddCommand<DbListCommand>(); // db list
+});
+
+var unit = builder.Build();
+await unit.Context.CreateSimpleParser().ParseAndExecute(args);
+
+[SimpleCommand("db", IsCommandGroup = true)]
+public class DbCommand : SimpleCommandGroup<DbCommand>
+{
+    public DbCommand(SimpleCommandRegistry registry, UnitContext context)
+        : base(registry, context, "list") // "db" without arguments runs "db list".
+    {
+    }
+}
+```
+
+| Register in `Configure` | Create the parser from `unit.Context` | Commands |
+| --- | --- | --- |
+| `context.AddCommand<TCommand, TOptions>()` | `CreateSimpleParser()` | Top-level commands |
+| `context.AddSubcommand<TCommand, TOptions>()` | `CreateSimpleSubcommandParser()` | A separate list of subcommands |
+| `context.GetSimpleCommandGroup<TParentCommand>().AddCommand<TCommand, TOptions>()` | `CreateSimpleParser<TParentCommand>()` | Children of one command |
+
+- Each method also has a form with only `TCommand`, and takes an optional `ServiceLifetime` (default: `Scoped`).
+- Register nested options types with `context.AddOptionsType<TOptions>()`.
+- Use these generic methods in `Configure`. `context.AddCommand(typeof(TCommand))` of Arc.Unit does not register the command for the parser, and registration after `Configure` throws an exception.
+- The parser uses the service provider of the unit. To use a scope, pass `SimpleParserOptions.Standard with { ServiceProvider = scope.ServiceProvider }`.
+- A `SimpleCommandGroup` requires a command name, rejects unknown option names, and shows only command names as help. Pass `parserOptions` to its constructor to change this. It writes the errors of child commands, but does not set an exit code.
+
+### Trimming and NativeAOT
+
+Applications that use `SimpleParserBuilder` or the Arc.Unit extension methods can be trimmed and published with NativeAOT. Register all commands and nested options types, as shown above:
 
 ```shell
+dotnet publish -c Release -r win-x64 -p:PublishAot=true
+```
+
+The following members use runtime reflection instead of registration, and cause trimming warnings. Use them only in applications that are not trimmed: the constructor `SimpleParser(IEnumerable<Type>, ...)`, the static methods `SimpleParser.ParseAndExecute` and `SimpleParser.TryParseOptions`, and the `SimpleCommandGroup` constructor without a registry or builder.
+
+```csharp
+await SimpleParser.ParseAndExecute([typeof(GreetCommand)], args); // Not for trimming or NativeAOT
+```
+
+### Helper Methods
+
+`SimpleParserHelper` contains the text functions of the parser:
+
+| Method | Result |
+| --- | --- |
+| `SplitCommandLines(commandLine)` | The command lines of a text. See [Several Commands in One Line](#several-commands-in-one-line). |
+| `SplitArguments(commandLine)` | Tokens of a command line. Quotes and braces are kept. |
+| `PeekCommandName(commandLine)` | The first word, or an empty string if it starts with `-`. |
+| `IsOptionName(text)` | Whether the text is read as an option name. |
+| `TryGetAndRemoveOptionValue(ref args, optionName, out value)` | Reads an option and removes it from an array before parsing. |
+| `AppendEnvironmentVariable(ref args, variableName)` | Appends the value of an environment variable to an array or a string. |
+| `GetCommandLineArguments()` | Arguments of the current process as one string. |
+
+The other methods are small text functions: `SplitAtWhitespace`, `JoinWithSpace`, `TrimQuotes`, `TrimQuotesAndBraces`, `UnwrapDoubleQuotes`, `UnwrapBraces`, `ProcessArgument`, `ExtractArguments`, and `CreateAliasFromCommandName`. See their documentation comments.
+
+## Notes
+
+### Common Mistakes
+
+| Mistake | Result | Correct usage |
+| --- | --- | --- |
+| `[SimpleOption("--name")]` | The option is never matched. | `[SimpleOption("name")]` |
+| `-verbose` without a value | Parsing fails. | `-verbose true` |
+| `--name=value` | It is read as an unknown option name. | `-name value` |
+| `parser.Parse(string.Join(' ', args))` | Values that contain spaces are split. | `parser.Parse(args)` |
+| An option of type `DateTime`, `Guid`, `Uri`, and so on | `Build` throws "is not registered". If you add `AddOptionsType<DateTime>()`, values are lost without an error. | A `string` option that the command converts |
+| A nested options type is not registered | `Build` throws "is not registered". | `AddOptionsType<TOptions>()` |
+| `required` members or a positional record as an options type | Compile error, because the type does not satisfy `new()`. | `IsRequired = true` and an initial value |
+| `new SimpleParserOptions { ... }` | Compile error, because the constructor is not public. | `SimpleParserOptions.Standard with { ... }` |
+| Expecting an error for an unknown command name | The default command runs. | `RequireCommandName = true` |
+| Expecting an error for extra values | They are passed in `args`. | Check `args` in the command. |
+
+### Exceptions
+
+- `Build` and `CreateSimpleParser` throw `InvalidOperationException` for invalid declarations: a missing `[SimpleCommand]`, duplicate names, an unregistered nested type, a missing parameterless constructor, a type nested in itself, or a computed property without a setter.
+- `Parse` returns `false` for invalid input. It throws only if your own code throws, such as a property setter. Check values in `Execute`, not in setters.
+- `Execute` passes on exceptions from commands, including `OperationCanceledException`.
+
+### State and Concurrency
+
+- A parser stores the result of the latest parse. Do not parse again until the command has finished.
+- Do not share a parser between concurrent operations. Create one for each with `Build`; a builder can create any number of parsers.
+- Do not use a builder from several threads at the same time.
+
+### Environment
+
+- If the input has no command name, the environment variable `Command` can select the command. Set `ReadCommandFromEnvironment = false` if that variable may exist for another purpose.
+- `ReadFromEnvironment` uses the option names as they are, and variable names ignore case on Windows. An option named `path` can therefore read `PATH`. Choose names that no other variable uses.
+
+## Other Information
+
+- **API documentation**: all public members have documentation comments. The package contains them in `lib/net11.0/SimpleCommandLine.xml`.
+- **Upgrading from 0.46.0 or earlier**: public names changed. See [SimpleCommandLine Name Changes](https://github.com/archi-Doc/SimpleCommandLine/blob/main/doc/SimpleCommandLine%20Name%20Changes.md).
+- **Performance**: build a parser once and reuse it. Parsing allocates little more than the options object and its strings. See the [measurements](https://github.com/archi-Doc/SimpleCommandLine/blob/main/Benchmarks/README.md).
+- **Samples**: [QuickStart](https://github.com/archi-Doc/SimpleCommandLine/tree/main/QuickStart) is a small application. [Playground](https://github.com/archi-Doc/SimpleCommandLine/tree/main/Playground) uses Arc.Unit, DryIoc, and Tinyhand.
+- **License**: MIT. See [LICENSE](https://github.com/archi-Doc/SimpleCommandLine/blob/main/LICENSE).
+
+To build and test the repository:
+
+```shell
+dotnet build SimpleCommandLine.slnx -c Release
+dotnet test --project xUnitTest/xUnitTest.csproj -c Release
 dotnet run --project Benchmarks/Benchmarks.csproj -c Release
 ```
 
-It reports elapsed nanoseconds and managed bytes per operation after warmup. Parser construction is measured only in the build scenario; environment command lookup and console output are disabled. Timings depend on the runtime and machine; compare repeated runs on the same host. This measures allocations, not retained memory or total application performance. See [measurement results and methodology](Benchmarks/README.md).
-
-## Tests and Coverage
-
-From the repository root:
-
-```powershell
-dotnet build SimpleCommandLine.slnx -c Release
-dotnet test --project xUnitTest/xUnitTest.csproj -c Release --coverage --coverage-settings xUnitTest/coverage.config --coverage-output-format cobertura --coverage-output "$PWD/artifacts/coverage/coverage.cobertura.xml"
-```
-
-Coverage includes `SimpleCommandLine.dll` and its generated code, excluding other assemblies. CI uploads the Cobertura report as `code-coverage`. The unit suite covers raw and array parsing, conversions, required/environment/nested options, output, registration, and Arc.Unit integration. It also runs the shared NativeAOT scenarios on the managed runtime; native publishing is checked separately.
-
-The 2026-12-24 review passed 317 tests, with 99.57% line coverage (1,171/1,176) and 99.13% branch coverage (910/918). The five uncovered lines are console/entry-assembly fallback paths and a no-op help callback. Windows x64 NativeAOT passed all 122 smoke checks.
-
-NativeAOT smoke tests treat compiler and trimming warnings as errors and run in CI on Windows x64 and Linux x64:
-
-```powershell
-dotnet publish Tests/NativeAotTest/NativeAotTest.csproj -c Release -r win-x64 -o artifacts/native-aot
-./artifacts/native-aot/NativeAotTest.exe --require-aot
-```
-
-For Linux, use `-r linux-x64` and run `./artifacts/native-aot/NativeAotTest --require-aot`.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+The tests cover 99% of the lines and branches of the library. CI also publishes and runs `Tests/NativeAotTest` with NativeAOT on Windows and Linux.

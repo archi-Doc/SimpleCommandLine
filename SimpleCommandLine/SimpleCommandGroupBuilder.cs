@@ -8,9 +8,11 @@ using Microsoft.Extensions.DependencyInjection;
 namespace SimpleCommandLine;
 
 /// <summary>
-/// Registers a group's commands with Arc.Unit, dependency injection, and the shared parser registry.
+/// Registers the child commands of a command group in Arc.Unit, in dependency injection, and for the parser.
 /// </summary>
-/// <remarks>Obtain this builder with <see cref="UnitCommandExtensions.GetSimpleCommandGroup{TParentCommand}"/> and finish registration during unit configuration.</remarks>
+/// <remarks>
+/// Get this object with <see cref="UnitCommandExtensions.GetSimpleCommandGroup{TParentCommand}"/>, and use it only in <c>UnitBuilder.Configure</c>.
+/// </remarks>
 public sealed class SimpleCommandGroupBuilder
 {
     internal SimpleCommandGroupBuilder(SimpleCommandConfiguration configuration, CommandGroup group)
@@ -20,12 +22,12 @@ public sealed class SimpleCommandGroupBuilder
     }
 
     /// <summary>
-    /// Registers a command without options in this group and preserves its metadata.
+    /// Registers a child command without options.
     /// </summary>
-    /// <typeparam name="TCommand">The command type.</typeparam>
-    /// <param name="lifetime">The DI service lifetime, used if the service is not already registered.</param>
-    /// <returns><see langword="true"/> if newly added to this group; otherwise, <see langword="false"/>.</returns>
-    /// <exception cref="InvalidOperationException">Registration is finalized, or the command has conflicting options metadata.</exception>
+    /// <typeparam name="TCommand">The command class, marked with <see cref="SimpleCommandAttribute"/>. Its constructor can have services as parameters.</typeparam>
+    /// <param name="lifetime">The service lifetime of the command. It is ignored if the command is already registered as a service.</param>
+    /// <returns><see langword="true"/> if the command was added; <see langword="false"/> if it was already in the group.</returns>
+    /// <exception cref="InvalidOperationException">Registration is complete, or the command is already registered with an options type.</exception>
     public bool AddCommand<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand>(ServiceLifetime lifetime = ServiceLifetime.Scoped)
         where TCommand : ISimpleCommand
     {
@@ -34,13 +36,13 @@ public sealed class SimpleCommandGroupBuilder
     }
 
     /// <summary>
-    /// Registers a command and its root options metadata. Nested options types must be registered separately.
+    /// Registers a child command and its options type.
     /// </summary>
-    /// <typeparam name="TCommand">The command type.</typeparam>
-    /// <typeparam name="TOptions">The root options type.</typeparam>
-    /// <param name="lifetime">The DI service lifetime, used if the service is not already registered.</param>
-    /// <returns><see langword="true"/> if newly added to this group; otherwise, <see langword="false"/>.</returns>
-    /// <exception cref="InvalidOperationException">Registration is finalized, or the command has conflicting options metadata.</exception>
+    /// <typeparam name="TCommand">The command class, marked with <see cref="SimpleCommandAttribute"/>. Its constructor can have services as parameters.</typeparam>
+    /// <typeparam name="TOptions">The options type of the command. Register its nested options types with <see cref="UnitCommandExtensions.AddOptionsType{TOptions}"/>.</typeparam>
+    /// <param name="lifetime">The service lifetime of the command. It is ignored if the command is already registered as a service.</param>
+    /// <returns><see langword="true"/> if the command was added; <see langword="false"/> if it was already in the group.</returns>
+    /// <exception cref="InvalidOperationException">Registration is complete, or the command is already registered without options or with a different options type.</exception>
     public bool AddCommand<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TOptions>(ServiceLifetime lifetime = ServiceLifetime.Scoped)

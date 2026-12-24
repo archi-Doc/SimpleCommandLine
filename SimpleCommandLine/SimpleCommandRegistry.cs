@@ -6,9 +6,12 @@ using System.Collections.Generic;
 namespace SimpleCommandLine;
 
 /// <summary>
-/// Stores immutable command registrations and preserved options metadata for creating parsers.
+/// Contains the commands and options types registered in a unit, and creates parsers from them.
 /// </summary>
-/// <remarks>Arc.Unit registers one instance per unit. Parsers have separate parse state; their command instances may be shared by DI.</remarks>
+/// <remarks>
+/// The generic methods of <see cref="UnitCommandExtensions"/> fill the registry, and the unit provides it as a singleton service.
+/// Inject it into a class derived from <see cref="SimpleCommandGroup{TSelf}"/>. To create a parser for a unit, use <see cref="UnitCommandExtensions.CreateSimpleParser(Arc.Unit.UnitContext, SimpleParserOptions)"/>.
+/// </remarks>
 public sealed class SimpleCommandRegistry
 {
     internal SimpleCommandRegistry(Dictionary<Type, SimpleCommandRegistration> commands, Dictionary<Type, PreservedType> optionsTypes)
@@ -19,13 +22,19 @@ public sealed class SimpleCommandRegistry
     }
 
     /// <summary>
-    /// Creates a parser for the specified registered commands, preserving their order.
+    /// Creates a parser for the specified commands.
     /// </summary>
-    /// <param name="commandTypes">The command types, usually supplied by Arc.Unit's command lists.</param>
-    /// <param name="parserOptions">The parser options, or null for <see cref="SimpleParserOptions.Standard"/>. Supply a service provider when needed.</param>
-    /// <returns>A new parser with independent options and parse state.</returns>
+    /// <param name="commandTypes">
+    /// The command classes. All of them must be registered.
+    /// The first one becomes the default command, unless another one is marked with <see cref="SimpleCommandAttribute.IsDefault"/>.
+    /// </param>
+    /// <param name="parserOptions">
+    /// The settings, or null for <see cref="SimpleParserOptions.Standard"/>.
+    /// The service provider of the unit is not used automatically; set <see cref="SimpleParserOptions.ServiceProvider"/>.
+    /// </param>
+    /// <returns>A new parser with its own state.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="commandTypes"/> is null.</exception>
-    /// <exception cref="InvalidOperationException">A type is not registered, or the selected commands or options are invalid.</exception>
+    /// <exception cref="InvalidOperationException">A command or a nested options type is not registered, or a declaration is invalid.</exception>
     public SimpleParser CreateParser(IEnumerable<Type> commandTypes, SimpleParserOptions? parserOptions = null)
     {
         ArgumentNullException.ThrowIfNull(commandTypes);
