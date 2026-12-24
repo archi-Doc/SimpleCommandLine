@@ -109,7 +109,7 @@ public class SimpleParser : ISimpleParser
     /// <returns><see langword="true"/> if all required options have values; <see langword="false"/> if a value is missing or the object cannot be created.</returns>
     /// <remarks>
     /// For trimming and NativeAOT, use <see cref="SimpleParserBuilder.TryParseOptions{TOptions}(string[], out TOptions, TOptions)"/>.<br/>
-    /// Unknown option names, extra values, and invalid values are ignored. To report them or to show help, use a command and <see cref="Parse(string[])"/>.<br/>
+    /// Unknown option names, extra values, and invalid values are ignored, also in nested options. To report them or to show help, use a command and <see cref="Parse(string[])"/>.<br/>
     /// If the method returns <see langword="false"/>, <paramref name="instanceToUpdate"/> may be partly updated.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="args"/> is null.</exception>
@@ -134,7 +134,7 @@ public class SimpleParser : ISimpleParser
     /// <returns><see langword="true"/> if all required options have values; <see langword="false"/> if a value is missing or the object cannot be created.</returns>
     /// <remarks>
     /// For trimming and NativeAOT, use <see cref="SimpleParserBuilder.TryParseOptions{TOptions}(string, out TOptions, TOptions)"/>.<br/>
-    /// Unknown option names, extra values, and invalid values are ignored. To report them or to show help, use a command and <see cref="Parse(string)"/>.<br/>
+    /// Unknown option names, extra values, and invalid values are ignored, also in nested options. To report them or to show help, use a command and <see cref="Parse(string)"/>.<br/>
     /// If the method returns <see langword="false"/>, <paramref name="instanceToUpdate"/> may be partly updated.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The options type is invalid.</exception>
@@ -363,7 +363,8 @@ public class SimpleParser : ISimpleParser
         /// <param name="args">Raw tokens, such as the result of <see cref="SimpleParserHelper.SplitArguments"/>. Enclosing quotes are removed from the values.</param>
         /// <param name="startIndex">The index of the first token to parse, from zero to the length of the array.</param>
         /// <param name="acceptUnknownOptionName">
-        /// <see langword="true"/> to accept unknown option names even if <see cref="SimpleParserOptions.RejectUnknownOptionNames"/> is <see langword="true"/>.
+        /// <see langword="true"/> to accept unknown option names even if <see cref="SimpleParserOptions.RejectUnknownOptionNames"/> is <see langword="true"/>,
+        /// and to ignore text in nested options that does not belong to an option.
         /// </param>
         /// <returns><see langword="true"/> if the tokens are valid; otherwise, <see langword="false"/>.</returns>
         /// <remarks>The current object is updated: omitted options keep their values, but required options must be supplied again.</remarks>
@@ -397,10 +398,26 @@ public class SimpleParser : ISimpleParser
             }
         }
 
-        internal bool ParseCore(in ArgumentList args, int startIndex, bool acceptUnknownOptionName)
+        /// <summary>
+        /// Parses the arguments up to the first command separator.
+        /// </summary>
+        /// <param name="args">The arguments.</param>
+        /// <param name="startIndex">The index of the first argument to parse.</param>
+        /// <param name="acceptUnknownOptionName"><see langword="true"/> to ignore an unknown option name, also in the nested options.</param>
+        /// <param name="isCommandGroup"><see langword="true"/> to leave an unknown option name for the child commands.</param>
+        /// <returns><see langword="true"/> if the arguments are successfully parsed.</returns>
+        internal bool ParseCore(in ArgumentList args, int startIndex, bool acceptUnknownOptionName, bool isCommandGroup = false)
         {
             this.ResetState();
             this.remainingIndexes?.Clear();
+
+            // The remaining arguments of a command are passed to it, but those of a nested options type would be lost.
+            var rejectRemaining = this.parent is not null && !acceptUnknownOptionName;
+            if (rejectRemaining && this.Options.Count == 0 && startIndex < args.Length)
+            {// Only Tinyhand can read a type without options, and the text is not valid. The caller reports the error.
+                return false;
+            }
+
             var instance = this.Instance;
             if (instance is null && this.OptionsType is not null)
             {
@@ -422,7 +439,8 @@ public class SimpleParser : ISimpleParser
                         !this.shortNameLookup.TryGetValue(name, out option))
                     {// Option not found
                         (this.remainingIndexes ??= new()).Add(n);
-                        if (!acceptUnknownOptionName && this.Parser.ParserOptions.RejectUnknownOptionNames)
+                        if (rejectRemaining ||
+                            (!acceptUnknownOptionName && !isCommandGroup && this.Parser.ParserOptions.RejectUnknownOptionNames))
                         {
                             this.AddUnknownOptionError(name);
                             errorFlag = true;
@@ -449,6 +467,12 @@ public class SimpleParser : ISimpleParser
                 }
                 else if (IsCommandSeparator(argument))
                 {// '|' CommandSeparator
+                    if (rejectRemaining)
+                    {
+                        this.AddRemainingValueError(argument);
+                        errorFlag = true;
+                    }
+
                     break;
                 }
                 else if (this.hasRequiredOption &&
@@ -468,6 +492,14 @@ public class SimpleParser : ISimpleParser
                 else
                 {
                     (this.remainingIndexes ??= new()).Add(n);
+                    if (rejectRemaining)
+                    {
+                        errorFlag = true;
+                        if (n == startIndex || !args[n - 1].IsOptionName())
+                        {// The value of an unknown option is not reported again.
+                            this.AddRemainingValueError(argument);
+                        }
+                    }
                 }
             }
 
@@ -520,28 +552,32 @@ public class SimpleParser : ISimpleParser
         }
 
         /// <summary>
-        /// Creates a nested instance from the argument, using Tinyhand first if the type is registered.
+        /// Creates a nested instance from the argument. If the type is registered with Tinyhand, text that does not start with an option name is read by it first.
         /// </summary>
         /// <param name="argument">The nested command line, usually enclosed in braces.</param>
-        /// <param name="acceptUnknownOptionName"><see langword="true"/> to ignore an unknown option name.</param>
+        /// <param name="acceptUnknownOptionName"><see langword="true"/> to ignore the text which does not belong to an option; <see langword="false"/> to reject it.</param>
         /// <returns>The nested instance, or <see langword="null"/> if the argument is invalid (the previous instance is retained).</returns>
         internal object? ParseNested(ReadOnlySpan<char> argument, bool acceptUnknownOptionName)
         {
             // Each occurrence supplies a fresh nested value; never reuse a previous parse result.
             var previous = this.instance;
             this.instance = null;
-            if (TinyhandOptions.TryParse(this.OptionsType!, argument) is { } value)
+
+            var commandLine = argument;
+            var isOptionSyntax = false;
+            if (argument.Length >= 2 && argument[0] == SimpleParser.OpenBrace && argument[^1] == SimpleParser.CloseBrace)
+            {
+                commandLine = argument.Slice(1, argument.Length - 2);
+                isOptionSyntax = this.Options.Count > 0 && commandLine.TrimStart().IsOptionName(); // Tinyhand could read {-name value} as an array.
+            }
+
+            if (!isOptionSyntax && TinyhandOptions.TryParse(this.OptionsType!, argument, acceptUnknownOptionName) is { } value)
             {
                 this.SetInstance(value);
                 return value;
             }
 
-            if (argument.Length >= 2 && argument[0] == SimpleParser.OpenBrace && argument[^1] == SimpleParser.CloseBrace)
-            {
-                argument = argument.Slice(1, argument.Length - 2);
-            }
-
-            if (this.ParseCore(argument, acceptUnknownOptionName))
+            if (this.ParseCore(commandLine, acceptUnknownOptionName))
             {
                 return this.instance;
             }
@@ -813,6 +849,9 @@ public class SimpleParser : ISimpleParser
                 ? $"Option '{name}' is invalid"
                 : $"Option '{name}' is not found in Type: {this.OptionsType}");
 
+        private void AddRemainingValueError(ReadOnlySpan<char> value)
+            => this.Parser.AddErrorMessage($"Value '{value}' does not belong to an option of Type: {this.OptionsType}");
+
         private void AddConversionError(Option option, ReadOnlySpan<char> value, ReadOnlySpan<char> optionName)
             => this.Parser.AddErrorMessage(optionName.IsEmpty
                 ? $"Could not convert '{value}' to Type '{option.TypeName}' ({option.LongName})"
@@ -913,7 +952,7 @@ public class SimpleParser : ISimpleParser
         /// </summary>
         /// <param name="argument">The raw value. Enclosing quotes are removed.</param>
         /// <param name="instance">The options object to update.</param>
-        /// <param name="acceptUnknownOptionName"><see langword="true"/> to accept unknown option names in the value of a nested options type.</param>
+        /// <param name="acceptUnknownOptionName">For a nested options type, <see langword="true"/> to ignore text that does not belong to an option; <see langword="false"/> to reject it.</param>
         /// <returns><see langword="true"/> if the value was assigned; <see langword="false"/> if it cannot be converted or <paramref name="instance"/> is null.</returns>
         /// <remarks>This method does not change <see cref="IsValueSet"/>. Exceptions from a property setter are passed on.</remarks>
         public bool Parse(string argument, object? instance, bool acceptUnknownOptionName)
@@ -1225,6 +1264,7 @@ public class SimpleParser : ISimpleParser
     /// <item><description><c>-name value</c> or <c>--name value</c> sets an option. <c>--name=value</c> and options without a value are not supported.</description></item>
     /// <item><description>An argument that starts with <c>-</c> is an option name, unless the next character is a digit or <c>.</c>.</description></item>
     /// <item><description>A value without an option name is assigned to the first required option that is not set yet. Other arguments are passed to the command in <c>args</c>.</description></item>
+    /// <item><description>In the value of a nested options type, unknown option names and extra values are errors.</description></item>
     /// <item><description>An argument that is only <c>|</c> ends the command, and the rest is ignored.</description></item>
     /// </list>
     /// </remarks>
@@ -1784,7 +1824,7 @@ public class SimpleParser : ISimpleParser
         }
 
         command.OptionSet.ResetInstance();
-        if (!command.OptionSet.ParseCore(arguments, start, command.IsCommandGroup))
+        if (!command.OptionSet.ParseCore(arguments, start, false, command.IsCommandGroup))
         {
             this.HelpCommandName = commandSpecified ? command.CommandName : string.Empty;
             return false;

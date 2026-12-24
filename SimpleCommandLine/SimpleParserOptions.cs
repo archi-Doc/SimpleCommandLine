@@ -68,7 +68,8 @@ public record SimpleParserOptions
     /// </summary>
     /// <remarks>
     /// If <see langword="false"/>, unknown option names are passed to the command in <c>args</c>. Extra values are always passed in <c>args</c>, and are never an error.<br/>
-    /// Commands with <see cref="SimpleCommandAttribute.IsCommandGroup"/> receive unknown option names in either case.
+    /// Commands with <see cref="SimpleCommandAttribute.IsCommandGroup"/> receive unknown option names in either case.<br/>
+    /// In the value of a nested options type, unknown option names and extra values are always errors.
     /// </remarks>
     public bool RejectUnknownOptionNames { get; init; } = false;
 

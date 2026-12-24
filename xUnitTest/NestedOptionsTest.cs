@@ -53,13 +53,13 @@ public class NestedOptionsTest
     public void ResultsOfAPreviousParseAreClearedAtEveryLevel()
     {
         var parser = CreateParser();
-        Assert.True(parser.Parse("root -first {-second {-third {-number 9 inner} middle} outer} tail"));
-        var root = parser.CurrentCommand!.OptionSet;
+        var root = parser.NameToCommand["root"].OptionSet;
+        Assert.True(root.Parse(["-first", "{-second {-third {-number 9 inner} middle} outer}", "tail"], 0, true)); // Accepts the remaining values at every level.
         var first = root.LongNameToOption["first"].NestedOptionSet!;
         var second = first.LongNameToOption["second"].NestedOptionSet!;
         var third = second.LongNameToOption["third"].NestedOptionSet!;
         var number = third.LongNameToOption["number"];
-        Assert.Equal(9, GetOptions(parser).First!.Second!.Third!.Number);
+        Assert.Equal(9, ((RootOptions)root.Instance!).First!.Second!.Third!.Number);
         Assert.Equal(["tail"], root.RemainingArguments!);
         Assert.Equal(["outer"], first.RemainingArguments!);
         Assert.Equal(["middle"], second.RemainingArguments!);
@@ -126,12 +126,11 @@ public class NestedOptionsTest
 
     [Theory]
     [InlineData("no-options -array {1,2}", new[] { 1, 2 }, "array", null)] // Supported by Tinyhand.
-    [InlineData("no-options -array {a}", new int[0], "array", "a")]
-    [InlineData("no-options -array 1", new int[0], "array", "1")]
-    [InlineData("no-options -object {a b}", new int[0], "object", "a b")]
-    [InlineData("no-options -object {}", new int[0], "object", "")]
+    [InlineData("no-options -array {}", new int[0], "array", null)]
+    [InlineData("no-options -object {}", new int[0], "object", "")] // Not supported by Tinyhand, but there is no value.
+    [InlineData("no-options -object {,}", new int[0], "object", "")]
     [InlineData("no-options", new int[0], "object", null)]
-    public void TypesWithoutOptionsFallBackToOptionParsing(string commandLine, int[] array, string name, string? remaining)
+    public void TypesWithoutOptionsAcceptAnEmptyValue(string commandLine, int[] array, string name, string? remaining)
     {
         var parser = new SimpleParserBuilder().AddCommand<NoOptionsCommand, NoOptions>().AddOptionsType<int[]>().AddOptionsType<object>().Build(Settings);
         Assert.True(parser.Parse(commandLine));
@@ -185,13 +184,14 @@ public class NestedOptionsTest
     {
         const int Count = 50; // More tokens than the initial buffer.
         var values = string.Join(' ', Enumerable.Range(0, Count));
+        var numbers = string.Join(' ', Enumerable.Range(0, Count).Select(x => $"-number {x}"));
         var parser = CreateParser();
-        Assert.True(parser.Parse($"root {values} -first {{{values} -second {{-third {{{values} -number 11}}}}}} -text last"));
+        Assert.True(parser.Parse($"root {values} -first {{-second {{-third {{{numbers} -number 11}}}}}} -text last"));
         var options = GetOptions(parser);
         Assert.Equal("last", options.Text);
         Assert.Equal(11, options.First!.Second!.Third!.Number);
         Assert.Equal(Count, parser.CurrentCommand!.OptionSet.RemainingArguments!.Length);
-        Assert.Equal(values, string.Join(' ', parser.CurrentCommand.OptionSet.LongNameToOption["first"].NestedOptionSet!.RemainingArguments!));
+        Assert.False(parser.Parse($"root -first {{-second {{-third {{{numbers} last}}}}}}"));
     }
 
     private static SimpleParserBuilder CreateBuilder()

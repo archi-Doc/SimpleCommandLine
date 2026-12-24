@@ -255,13 +255,17 @@ await parser.ParseAndExecute("connect -server {-host example.com -port 8080}");
 ```
 
 - In a shell, enclose the braces in quotes so that the value stays one argument: `-server "{-host example.com -port 8080}"`.
-- A supplied value creates a new object with the default values of the nested type. It is not merged with the object in the member.
+- A supplied value creates a new object with the default values of the nested type, also if it is `{}`. It is not merged with the object in the member.
 - If the option is omitted, the member keeps its object. If the member is null, a new object is created.
 - Required options of the nested type are checked only if the nested option is supplied. To require the nested option itself, set `IsRequired = true` on it.
-- Text that does not belong to an option is ignored without an error. For example, `-server example.com` gives the default values, because it contains no option name.
+- All text in the value must belong to an option of the nested type. Unknown option names, extra values, and `|` are errors, even if `RejectUnknownOptionNames` is `false`. For example, `-server example.com` is an error, because the name `-host` is missing and `host` is not a required option.
 - Nested types can contain other nested types, but not themselves.
 
-`[TinyhandObject]` types of [Tinyhand](https://github.com/archi-Doc/Tinyhand) and arrays such as `int[]` also accept Tinyhand text: `-server "{Host=example.com, Port=8080}"`, `-ids "{1, 2, 3}"`. Register them with `AddOptionsType<TOptions>()` as well. Text that cannot be converted is not reported as an error, and arrays cause warnings when you publish with NativeAOT.
+`[TinyhandObject]` types of [Tinyhand](https://github.com/archi-Doc/Tinyhand) and collections such as `List<int>` also accept Tinyhand text: `-server "{Host=example.com, Port=8080}"`, `-ids "{1, 2, 3}"`. Register them with `AddOptionsType<TOptions>()` as well.
+
+- Text that cannot be converted is an error. Comments (`#`, `//`) and text after the closing brace are errors too. Write a value that contains `#` or `//` in quotes: `-languages "{'C#', 'F#'}"`.
+- Unknown member names and extra elements are ignored by Tinyhand without an error. For example, `-server "{Hst=example.com}"` gives the default values.
+- Arrays such as `int[]` cause warnings when you publish with NativeAOT. Use lists instead.
 
 ### Command-Line Syntax
 
@@ -275,7 +279,7 @@ await parser.ParseAndExecute("connect -server {-host example.com -port 8080}");
 Rules for both kinds of input:
 
 - An argument that starts with `-` is an option name, unless the next character is a digit or `.`. So `-5` and `-.5` are values.
-- Unknown option names and extra values are passed to the command in `args`. If `RejectUnknownOptionNames` is `true`, unknown option names are errors.
+- Unknown option names and extra values are passed to the command in `args`. If `RejectUnknownOptionNames` is `true`, unknown option names are errors. In [nested options](#nested-options), both are always errors.
 - An argument that is only `|` ends the command. The arguments after it are ignored.
 
 Additional rules for a `string`:
@@ -371,7 +375,7 @@ The error texts are only written by `Execute` and `ShowHelp`; no property return
 | --- | --- | --- |
 | `ServiceProvider` | `null` | Creates command objects. See [Dependency Injection](#dependency-injection). |
 | `RequireCommandName` | `false` | Requires a command name or alias. There is no default command. |
-| `RejectUnknownOptionNames` | `false` | Makes unknown option names an error. |
+| `RejectUnknownOptionNames` | `false` | Makes unknown option names an error. In nested options, they are always errors. |
 | `AllowPositionalRequiredOptions` | `true` | Lets the names of required options be omitted. |
 | `GenerateAliases` | `false` | Creates missing aliases from initials (`remove-file` becomes `rf`), and enables `h` for help. |
 | `ReadCommandFromEnvironment` | `true` | Lets the environment variable `Command` select the command. See [Environment](#environment). |
@@ -407,7 +411,7 @@ if (builder.TryParseOptions<GreetOptions>(args, out var options))
 }
 ```
 
-It accepts a `string[]` or a `string`. It returns `false` only if a required value is missing or the object cannot be created. **Unknown options and invalid values are ignored**, and there is no help. To report errors or show help, use one command instead: it is the default command, so its name can be omitted.
+It accepts a `string[]` or a `string`. It returns `false` only if a required value is missing or the object cannot be created. **Unknown options, extra values, and invalid values are ignored**, also in nested options, and there is no help. To report errors or show help, use one command instead: it is the default command, so its name can be omitted.
 
 Pass an existing object as the third argument to update it. Omitted options keep their values, but required options must be supplied again. If the method returns `false`, the object may be partly updated.
 
@@ -560,7 +564,7 @@ The other methods are small text functions: `SplitAtWhitespace`, `JoinWithSpace`
 | `-verbose` without a value | Parsing fails. | `-verbose true` |
 | `--name=value` | It is read as an unknown option name. | `-name value` |
 | `parser.Parse(string.Join(' ', args))` | Values that contain spaces are split. | `parser.Parse(args)` |
-| An option of type `DateTime`, `Guid`, `Uri`, and so on | `Build` throws "is not registered". If you add `AddOptionsType<DateTime>()`, values are lost without an error. | A `string` option that the command converts |
+| An option of type `DateTime`, `Guid`, `Uri`, and so on | `Build` throws "is not registered". If you add `AddOptionsType<DateTime>()`, values such as `2026-01-01` are errors. | A `string` option that the command converts |
 | A nested options type is not registered | `Build` throws "is not registered". | `AddOptionsType<TOptions>()` |
 | `required` members or a positional record as an options type | Compile error, because the type does not satisfy `new()`. | `IsRequired = true` and an initial value |
 | `new SimpleParserOptions { ... }` | Compile error, because the constructor is not public. | `SimpleParserOptions.Standard with { ... }` |

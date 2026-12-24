@@ -1,9 +1,11 @@
 // Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Arc;
 using Arc.Unit;
 using Microsoft.Extensions.DependencyInjection;
 using SimpleCommandLine;
@@ -55,6 +57,17 @@ public static class SmokeScenarios
         Check(parser.Parse("run -name x -serialized {Value=42}"), "Tinyhand serialized value");
         options = (Options)parser.CurrentCommand!.OptionSet.Instance!;
         Check(options.Serialized.Value == 42, "Tinyhand generated formatter");
+        Check(!parser.Parse("run -name x -nested {-value 1 extra}"), "unused nested value");
+        Check(!parser.Parse("run -name x -nested {-value 1 | -value 2}"), "separator in a nested value");
+        Check(!parser.Parse("run -name x -serialized \"{Value=42} extra\""), "unused Tinyhand text");
+
+        var valueParser = new SimpleParserBuilder().AddCommand<ValueCommand, ValueOptions>().AddOptionsType<List<string>>().AddOptionsType<List<int>>().AddOptionsType<DateTime>().AddOptionsType<TagValue>().Build(settings);
+        Check(valueParser.Parse("value -texts {a, \"b # c\"} -numbers {1, -2} -time \"'2026-01-02'\" -tag a#b"), "Tinyhand values");
+        var values = (ValueOptions)valueParser.CurrentCommand!.OptionSet.Instance!;
+        Check(values.Texts is ["a", "b # c"] && values.Numbers is [1, -2], "lists");
+        Check(values.Time == new DateTime(2026, 1, 2) && values.Tag.Name == "a#b", "built-in and string-convertible types");
+        Check(!valueParser.Parse("value -texts {a # b}"), "Tinyhand comment");
+        Check(!valueParser.Parse("value -time 2026-01-02"), "invalid Tinyhand value");
 
         Check(parser.Parse("plain extra"), "command without options");
         await parser.Execute(cancellation.Token);
@@ -278,6 +291,27 @@ public static class SmokeScenarios
         }
     }
 
+    private sealed class ValueOptions
+    {
+        [SimpleOption("texts")]
+        public List<string> Texts { get; set; } = [];
+
+        [SimpleOption("numbers")]
+        public List<int> Numbers { get; set; } = [];
+
+        [SimpleOption("time")]
+        public DateTime Time { get; set; }
+
+        [SimpleOption("tag")]
+        public TagValue Tag { get; set; } = new();
+    }
+
+    [SimpleCommand("value")]
+    private sealed class ValueCommand : ISimpleCommand<ValueOptions>
+    {
+        public Task Execute(ValueOptions options, string[] args, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     [SimpleCommand("plain")]
     private sealed class PlainCommand : ISimpleCommand
     {
@@ -414,4 +448,28 @@ public partial class SerializedOptions
     [Key(0)]
     [SimpleOption("value")]
     public int Value { get; set; }
+}
+
+[TinyhandObject(ImplicitMemberNameAsKey = true)]
+public sealed partial class TagValue : IStringConvertible<TagValue>
+{
+    public static int MaxStringLength => -1;
+
+    public string Name { get; set; } = string.Empty;
+
+    public static bool TryParse(ReadOnlySpan<char> source, out TagValue? result, out int charsRead, IConversionOptions? conversionOptions = default)
+    {
+        result = new() { Name = source.ToString() };
+        charsRead = source.Length;
+        return true;
+    }
+
+    public int GetStringLength() => this.Name.Length;
+
+    public bool TryFormat(Span<char> destination, out int charsWritten, IConversionOptions? conversionOptions = default)
+    {
+        var success = this.Name.TryCopyTo(destination);
+        charsWritten = success ? this.Name.Length : 0;
+        return success;
+    }
 }

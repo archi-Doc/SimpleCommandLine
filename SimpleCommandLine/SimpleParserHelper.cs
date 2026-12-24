@@ -587,7 +587,7 @@ public static class SimpleParserHelper
     }
 
     /// <summary>
-    /// Gets the raw tokens up to the first command separator. The text after the separator is not examined.
+    /// Gets the raw tokens up to the first command separator, which is the last token. The text after the separator is not examined.
     /// </summary>
     /// <param name="commandLine">The command line.</param>
     /// <param name="parserOptions">The parser options which provide the argument delimiter.</param>
@@ -720,6 +720,7 @@ public static class SimpleParserHelper
                         ranges.AddNotEmpty(start, position);
                         if (firstCommandOnly)
                         {
+                            ranges.Add(position, 1);
                             return;
                         }
 
